@@ -1,0 +1,7 @@
+[
+  {"slide":1,"id":"heat-info","move_mm":[0,3]},
+  {"slide":1,"id":"cool-info","text":"室温まで自然放冷"},
+  {"slide":1,"id":"transfer","segment":1,"points_mm":[[97,76.5],[120,76.5]]},
+  {"slide":1,"id":"transfer","segment":2,"points_mm":[[120,76.5],[120,108.5]]},
+  {"slide":1,"id":"transfer","segment":3,"points_mm":[[120,108.5],[133,108.5]]}
+]

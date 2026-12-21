@@ -1,0 +1,67 @@
+# Python / uv
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Local settings, credentials, and runtime data
+.env
+.env.*
+*.key
+*.pem
+*.pfx
+*.p12
+*.ppk
+.aws/
+.vscode/
+.idea/
+.ssh/
+.pptx-forge/
+*.sqlite*
+*.db
+*.db-*
+*.log
+*.zip
+*.whl
+credentials*
+secrets.*
+.DS_Store
+Thumbs.db
+
+# Private material and generated files
+outputs/
+templates/local/
+samples/
+*.[pP][pP][tT]*
+*.[pP][oO][tT]*
+*.[xX][lL][sS]*
+*.pdf
+*.png
+*.jpg
+*.jpeg
+*.csv
+*.tsv
+*.json
+*.svg
+*.html
+
+# Reviewed synthetic fixtures only
+/examples/*
+!/examples/audience.json
+!/examples/changes.json
+!/examples/combo.json
+!/examples/connectors.json
+!/examples/flow.json
+!/examples/move-test.json
+!/examples/prefs-report.json
+!/examples/research.csv
+!/examples/research.json
+!/examples/template.json
+!/examples/tower.svg
+
+# Local workspace
+/.local/

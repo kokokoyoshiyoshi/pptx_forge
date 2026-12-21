@@ -1,0 +1,17 @@
+{
+  "version":1,
+  "slides":[{"objects":[
+    {"id":"workflow","type":"group","name":"レビュー手順","children":[
+      {"id":"title","type":"textbox","role":"title","name":"タイトル","box":[20,18,295,19],"text":"資料のレビュー手順","bold":true,"align":"left"},
+      {"id":"claim","type":"rect","role":"statement","name":"ステートメント","box":[23,42,292,21],"text":"提出先ごとに書式を切り替え、変更は承認後に反映","fill":"E4F4F0","stroke":"none","bold":true},
+      {"id":"draft","type":"round_rect","role":"heading","name":"初稿","box":[23,85,80,28],"text":"01　初稿作成","stroke":"none","bold":true},
+      {"id":"to-review","type":"route","points":[[103,99],[129,99]],"end":"triangle","line_pt":2},
+      {"id":"review","type":"round_rect","role":"heading","name":"内容確認","box":[129,85,80,28],"text":"02　内容確認","stroke":"none","bold":true},
+      {"id":"to-deliver","type":"route","points":[[209,99],[235,99]],"end":"triangle","line_pt":2},
+      {"id":"deliver","type":"round_rect","role":"heading","name":"提出","box":[235,85,80,28],"text":"03　提出","stroke":"none","bold":true},
+      {"id":"draft-note","type":"textbox","role":"caption","name":"初稿の説明","box":[20,118,86,16],"text":"目的と結論を整理"},
+      {"id":"review-note","type":"textbox","role":"caption","name":"確認の説明","box":[126,118,86,16],"text":"数値と表現を確認"},
+      {"id":"deliver-note","type":"textbox","role":"caption","name":"提出の説明","box":[232,118,86,16],"text":"承認済みの版を共有"}
+    ]}
+  ]}]
+}

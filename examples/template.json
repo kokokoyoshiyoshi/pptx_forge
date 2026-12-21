@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "slides": [
+    {"layout":"研究報告","objects":[
+      {"type":"textbox","id":"title","name":"ページタイトル","slot":0,"text":"反応温度と収率の関係","role":"title","bold":true,"align":"left"},
+      {"type":"rect","id":"statement","name":"結論","box":[18,44,302,18],"text":"測定した4点では、両条件とも 80 ℃ で収率が最大","role":"statement","bold":true,"fill":"theme:accent1","stroke":"none","color":"FFFFFF"},
+      {"type":"chart","id":"plot","name":"温度別の収率","kind":"scatter","slot":1,"source":"research.csv","columns":["温度 (℃)","A (%)","B (%)"],"x_title":"温度 (℃)","y_title":"収率 (%)"}
+    ]},
+    {"layout":2,"objects":[
+      {"type":"textbox","id":"title","name":"タイトル","slot":0,"text":"条件別の測定データ","role":"title","bold":true,"align":"left"},
+      {"type":"rect","id":"statement","name":"要点","box":[18,44,302,18],"role":"statement","text":"80 ℃ では、条件 B の収率が条件 A を 13 ポイント上回った","fill":"theme:accent1","color":"FFFFFF","stroke":"none","bold":true},
+      {"type":"table","id":"table","name":"測定値","slot":1,"source":"research.csv","columns":["温度 (℃)","A (%)","B (%)"]}
+    ]}
+  ]
+}

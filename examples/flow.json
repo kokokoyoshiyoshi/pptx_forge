@@ -1,0 +1,24 @@
+{
+  "version": 1, "unit": "mm", "aspect": "16:9",
+  "slides": [{"objects": [
+    {"type":"group","id":"flow","name":"実験フロー","children":[
+      {"type":"textbox","id":"title","role":"title","name":"タイトル","box":[22,19,292,16],"text":"試料調製の流れ","font_pt":28,"bold":true,"align":"left"},
+      {"type":"rect","id":"bar","name":"強調線","box":[25,41,288,0.9],"fill":"008478","stroke":"none"},
+      {"type":"group","id":"mix","name":"混合工程","children":[
+        {"type":"round_rect","id":"mix-body","role":"heading","name":"混合","box":[25,62,72,29],"text":"01   混合","font_pt":20,"bold":true,"fill":"17335A","color":"FFFFFF","stroke":"none"},
+        {"type":"textbox","id":"mix-info","role":"caption","name":"混合条件","box":[25,92,72,16],"text":"室温で 5 分間"}
+      ]},
+      {"type":"route","id":"transfer","name":"混合から加熱","points":[[97,76.5],[115,76.5],[115,108.5],[133,108.5]],"line_pt":2.5,"end":"triangle"},
+      {"type":"group","id":"heat","name":"加熱工程","children":[
+        {"type":"round_rect","id":"heat-body","role":"heading","name":"加熱","box":[133,94,72,29],"text":"02   加熱","font_pt":20,"bold":true,"stroke":"none","fill":"15599C","color":"FFFFFF"},
+        {"type":"textbox","id":"heat-info","role":"caption","name":"加熱条件","box":[133,124,72,16],"text":"80 ℃ で 30 分間"}
+      ]},
+      {"type":"route","id":"cooling","name":"加熱から冷却","points":[[205,108.5],[223,108.5],[223,76.5],[241,76.5]],"end":"triangle","line_pt":2.5},
+      {"type":"group","id":"cool","name":"冷却工程","children":[
+        {"type":"round_rect","id":"cool-body","role":"heading","name":"冷却","box":[241,62,72,29],"text":"03   冷却","font_pt":20,"bold":true,"fill":"007D73","color":"FFFFFF","stroke":"none"},
+        {"type":"textbox","id":"cool-info","role":"caption","name":"冷却条件","box":[241,92,72,16],"text":"室温まで放冷"}
+      ]},
+      {"type":"textbox","id":"note","role":"note","name":"注記","box":[22,161,290,12],"text":"作図例　｜　条件はすべて架空の値です","font_pt":12,"align":"left","color":"53687B"}
+    ]}
+  ]}]
+}

@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" id="process" viewBox="0 0 1200 640">
+  <defs>
+    <marker id="tip" markerWidth="4" markerHeight="4" refX="4" refY="2" orient="auto">
+      <polygon points="0,0 4,2 0,4" fill="#008478"/>
+    </marker>
+  </defs>
+  <text id="heading" x="48" y="76" font-size="42" font-weight="bold" fill="#17335A">蒸留塔の入出力</text>
+  <rect id="rule" x="50" y="105" width="1100" height="4" fill="#008478"/>
+  <g id="tower" transform="translate(500 174)" stroke="#17335A" stroke-width="4">
+    <path id="shell" fill="#E5F3F6" d="M0 48 C0 -16 200 -16 200 48 V352 C200 416 0 416 0 352 Z"/>
+    <g id="trays" stroke="#387695" stroke-width="3">
+      <line id="tray1" x1="0" y1="95" x2="160" y2="95"/>
+      <line id="tray2" x1="40" y1="165" x2="200" y2="165"/>
+      <line id="tray3" x1="0" y1="235" x2="160" y2="235"/>
+      <line id="tray4" x1="40" y1="305" x2="200" y2="305"/>
+    </g>
+  </g>
+  <g id="pipes" stroke="#008478" stroke-width="6">
+    <line id="feed" x1="310" y1="374" x2="500" marker-end="url(#tip)" y2="374"/>
+    <line id="overhead" x1="700" y1="228" x2="890" marker-end="url(#tip)" y2="228"/>
+    <line id="bottoms" x1="700" y1="520" x2="890" marker-end="url(#tip)" y2="520"/>
+  </g>
+  <g id="labels" font-size="30" text-anchor="middle" font-weight="bold">
+    <rect id="inlet" x="90" y="334" width="220" height="80" fill="#17335A"/>
+    <text id="feed-label" x="200" y="385" fill="#FFFFFF">原料</text>
+    <rect id="light" x="890" y="188" width="220" height="80" fill="#007D73"/>
+    <text id="top-label" x="1000" y="239" fill="#FFFFFF">留出液</text>
+    <rect id="heavy" x="890" y="480" width="220" height="80" fill="#007D73"/>
+    <text id="bottom-label" x="1000" y="531" fill="#FFFFFF">缶出液</text>
+  </g>
+</svg>

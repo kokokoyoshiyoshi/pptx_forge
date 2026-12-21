@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pptx-forge"
+version = "0.9.0"
+requires-python = ">=3.11"
+description = "Build editable PowerPoint diagrams from JSON"
+
+[project.scripts]
+pptx-forge = "pptx_forge.cli:main"
+
+[tool.pytest.ini_options]
+pythonpath = ["src", "scripts"]
+testpaths = ["tests"]
+
+[tool.setuptools.package-data]
+pptx_forge = ["powerpoint.ps1"]
+
+[tool.pyright]
+extraPaths = ["src", "scripts"]

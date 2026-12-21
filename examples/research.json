@@ -1,0 +1,10 @@
+{
+  "version":1,
+  "slides":[{"objects":[
+    {"type":"textbox","id":"title","role":"title","name":"タイトル","box":[15,10,307,17],"text":"反応温度と収率の関係","font_pt":26,"bold":true,"align":"left"},
+    {"type":"rect","id":"summary","role":"statement","name":"結論","box":[18,33,302,19],"text":"両条件とも、測定した4点のうち 80 ℃ で収率が最大","font_pt":20,"bold":true,"fill":"E3F3F1","stroke":"none"},
+    {"type":"chart","id":"plot","name":"温度と収率","box":[16,62,171,101],"kind":"scatter","source":"research.csv","columns":["温度 (℃)","A (%)","B (%)"],"x_title":"温度 (℃)","y_title":"収率 (%)"},
+    {"type":"table","id":"results","name":"測定値","box":[194,70,126,80],"source":"research.csv","columns":["温度 (℃)","A (%)","B (%)"]},
+    {"type":"textbox","id":"note","role":"note","name":"注記","box":[15,170,307,10],"text":"作図例　｜　すべて架空の測定値です","font_pt":12,"color":"53687B","align":"left"}
+  ]}]
+}
