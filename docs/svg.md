@@ -18,12 +18,6 @@ py -3 -m pptx_forge review outputs/tower.json --no-profile --renderer powerpoint
 4. labels 内の feed-label の「原料」を「供給液」に変更します。背景は別の四角形です。文字枠の高さが変わらず、文字が切れないことを確認します。
 5. 別名保存し、閉じて再度開きます。修復警告、文字位置、線の向き、グループ階層を確認します。手動編集後は [sync と patch](sync.md) を使います。
 
-クリップボードへ送る場合は、作例なら次のコマンドを使い、PowerPoint で Ctrl+V を押します。
-
-```powershell
-py -3 -m pptx_forge copy outputs/tower/history/v001/output.pptx --slide 1 --id process
-```
-
 ## 変換の範囲
 
 | SVG | PowerPoint での結果 |

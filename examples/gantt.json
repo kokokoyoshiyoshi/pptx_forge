@@ -1,0 +1,23 @@
+{
+  "version": 1,
+  "slides": [{
+    "objects": [
+      {"type":"textbox","id":"title","box":[14,7,310,17],"text":"試作から量産判定までの開発計画","font_pt":27,"bold":true,"align":"left"},
+      {
+        "type":"gantt", "id":"plan", "name":"開発日程", "box":[16,25,306,150], "legend":true,
+        "start":"2027-04-05", "end":"2027-06-27", "unit":"week",
+        "label_width":65, "marker_size":7, "font_pt":14,
+        "symbols":{"milestone":"star","deadline":"triangle"},
+        "tasks":[
+          {"id":"spec","name":"仕様確定","start":"2027-04-05","end":"2027-04-16","markers":[{"date":"2027-04-16","kind":"deadline"}]},
+          {"id":"design","name":"試作設計","start":"2027-04-12","end":"2027-04-30","markers":[{"date":"2027-04-30","kind":"milestone"}]},
+          {"id":"materials","name":"部材調達","start":"2027-04-19","end":"2027-05-07"},
+          {"id":"make","name":"試作品の製作","start":"2027-05-10","end":"2027-05-21","color":"337C93"},
+          {"id":"test","name":"耐久試験","start":"2027-05-17","end":"2027-06-04","color":"337C93","markers":[{"date":"2027-06-04","kind":"milestone"}]},
+          {"id":"report","name":"評価報告書の提出","start":"2027-06-07","end":"2027-06-16","color":"337C93","markers":[{"date":"2027-06-16","kind":"deadline"}]},
+          {"id":"decision","name":"量産判定会","markers":[{"date":"2027-06-23","kind":"milestone"}]}
+        ]
+      }
+    ]
+  }]
+}

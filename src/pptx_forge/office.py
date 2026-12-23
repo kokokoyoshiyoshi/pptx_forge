@@ -12,8 +12,8 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
-from .drawing import TRACKING, require
-from .package import NS, R
+from .drawing import require
+from .package import CX, NS, R
 
 
 def slide_parts(source):
@@ -37,27 +37,6 @@ def slide_parts(source):
         raise ValueError(f"PPTXを解析できません: {exc}") from exc
     require(slides, "スライドがありません")
     return slides
-
-
-def resolve_shape(source, page, key):
-    slides = slide_parts(source)
-    require(1 <= page <= len(slides), f"スライド番号は1〜{len(slides)}")
-    slide = slides[page - 1]
-    matches = []
-    for nv in slide.findall("p:cSld/p:spTree/*/*/p:cNvPr", NS):
-        identity = nv.find(f"a:extLst/a:ext/{{{TRACKING}}}identity", NS)
-        if identity is not None and identity.get("id") == key:
-            matches.append(nv.get("id", ""))
-    require(
-        len(matches) == 1, f"slide {page}: 最上位のID {key!r} を一意に特定できません"
-    )
-    value = matches[0]
-    require(value.isdecimal() and 0 < int(value) <= 2147483647, "図形IDが不正です")
-    require(
-        sum(n.get("id") == value for n in slide.findall(".//p:cNvPr", NS)) == 1,
-        "図形の数値IDが重複しています",
-    )
-    return int(value)
 
 
 def run_command(args):
@@ -104,11 +83,6 @@ def powerpoint(action, source, *options):
     )
     require(status.endswith(f" {action} OK"), "PowerPointの成功応答がありません")
     return status
-
-
-def copy_shape(source, page, key):
-    shape_id = resolve_shape(source, page, key)
-    return powerpoint("copy", source, "-Page", str(page), "-ShapeId", str(shape_id))
 
 
 def libreoffice(source, folder):
@@ -177,6 +151,27 @@ def png_dimensions(path):
                 return dimensions
 
 
+def chart_warnings(source):
+    warnings = []
+    with ZipFile(source) as archive:
+        for name in archive.namelist():
+            if not name.startswith("ppt/charts/") or not name.endswith(".xml"):
+                continue
+            root = ET.fromstring(archive.read(name))
+            if root.tag == f"{{{CX}}}chartSpace":
+                warnings.append(
+                    f"{name}: LibreOffice では ChartEx が空白になる場合があります。PowerPoint で確認してください"
+                )
+            elif any(
+                root.find(".//c:" + tag, NS) is not None
+                for tag in ("surfaceChart", "surface3DChart")
+            ):
+                warnings.append(
+                    f"{name}: LibreOffice では等高線・曲面が棒グラフになる場合があります。PowerPoint で確認してください"
+                )
+    return warnings
+
+
 def preview(source, output, renderer="auto"):
     require(not output.exists(), f"出力先は新規フォルダを指定してください: {output}")
     total = len(slide_parts(source))
@@ -189,6 +184,7 @@ def preview(source, output, renderer="auto"):
                 if engine == "powerpoint":
                     status = powerpoint("preview", source, "-Destination", str(folder))
                 elif engine == "libreoffice":
+                    warnings.extend(chart_warnings(source))
                     libreoffice(source, folder)
                     status = "LibreOffice + pdftoppm"
                 else:
@@ -200,7 +196,7 @@ def preview(source, output, renderer="auto"):
                 )
                 for image in images:
                     png_dimensions(image)
-            except (ValueError, OSError) as exc:
+            except (ValueError, OSError, ET.ParseError) as exc:
                 warnings.append(f"{engine}: {exc}")
                 continue
             output.mkdir(parents=True)

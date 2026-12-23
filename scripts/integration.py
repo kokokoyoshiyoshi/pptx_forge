@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 EX = ROOT / "examples"
 sys.path.insert(0, str(ROOT / "src"))
 from pptx_forge import build, office
+from pptx_forge.chart import CLASSIC, EXTENDED
 from pptx_forge.drawing import TRACKING, require
 from pptx_forge.package import NS
 from pptx_forge.patch import patch
@@ -28,7 +29,16 @@ from pptx_forge.svg import convert_svg
 from pptx_forge.sync import sync
 from pptx_forge.template import Template
 
-CASES = ("flow", "research", "combo", "template", "tower", "connectors", "patch")
+CASES = (
+    "flow",
+    "research",
+    "combo",
+    "charts",
+    "template",
+    "tower",
+    "connectors",
+    "patch",
+)
 TAGS = {
     "groups": "p:grpSp",
     "shapes": "p:sp",
@@ -46,9 +56,93 @@ def read_spec(name):
     return json.loads((EX / f"{name}.json").read_text(encoding="utf8"))
 
 
+CHART_KINDS = sorted(CLASSIC) + sorted(EXTENDED)
+
+
+def chart_example(kind):
+    rows = [["地域", "前年", "今年"], ["北", 32, 25], ["南", 20, 48], ["西", 48, 27]]
+    options: dict = {}
+    if kind in ("pie", "pie_3d", "doughnut"):
+        rows = [r[:2] for r in rows]
+        options["data_labels"] = "percent"
+    elif kind in ("scatter", "bubble"):
+        rows = [["X", "Y", "Size"], [2, 3, 4], [4, 4, 7], [8, 1, 5]]
+    elif kind == "combo":
+        options.update(
+            series={
+                "前年": {"kind": "column"},
+                "今年": {"kind": "line", "axis": "right"},
+            },
+            right_max=60,
+            y_min=0,
+            y_major=10,
+        )
+    elif kind == "stock":
+        rows = [
+            ["日", "始値", "高値", "安値", "終値"],
+            ["01", 10, 20, 8, 14],
+            ["02", 14, 24, 10, 12],
+            ["03", 12, 20, 11, 18],
+        ]
+    elif kind in ("treemap", "sunburst"):
+        rows = [
+            ["地域", "製品", "数量"],
+            ["東", "A", 15],
+            ["東", "B", 30],
+            ["西", "C", 40],
+            ["西", "D", 15],
+        ]
+    elif kind == "waterfall":
+        rows = [
+            ["項目", "金額"],
+            ["期首", 120],
+            ["売上", 50],
+            ["費用", -20],
+            ["期末", 150],
+        ]
+        options["subtotals"] = [0, 3]
+    elif kind == "histogram":
+        rows = [["ID", "得点"]] + [
+            [str(i), v]
+            for i, v in enumerate(
+                [1, 3, 5, 6, 7, 1, 4, 6, 5, 5, 5, 8, 9, 9, 5, 4, 4, 5, 4, 6]
+            )
+        ]
+        options["bin_count"] = 5
+    elif kind == "box_whisker":
+        rows = [["試験", "A", "B"]] + [
+            ["測定", i, i * 2] for i in [3, 4, 4, 6, 7, 8, 8, 9, 18]
+        ]
+    return {
+        "objects": [
+            {
+                "type": "textbox",
+                "id": "title",
+                "box": [15, 5, 300, 18],
+                "text": kind,
+                "font_pt": 25,
+                "bold": True,
+            },
+            {
+                "type": "chart",
+                "id": "plot",
+                "kind": kind,
+                "rows": rows,
+                "box": [20, 25, 295, 150],
+                **options,
+            },
+        ]
+    }
+
+
 def generate(name, folder):
     target = folder / "before.pptx"
-    if name == "tower":
+    if name == "charts":
+        spec = {"version": 1, "slides": [chart_example(k) for k in CHART_KINDS]}
+        (folder / "charts.json").write_text(
+            json.dumps(spec, ensure_ascii=False, indent=2), encoding="utf8"
+        )
+    elif name == "tower":
         spec = convert_svg(EX / "tower.svg")
     elif name == "patch":
         source = build(read_spec("connectors"), folder / "original.pptx")
@@ -79,6 +173,7 @@ def inspect_deck(path):
     slides = []
     for page in office.slide_parts(path):
         counts = {k: len(page.findall(".//" + tag, NS)) for k, tag in TAGS.items()}
+        counts["charts"] += len(page.findall(".//cx:chart", NS))
         ids = sorted(
             (n.get("id", ""), n.get("segment", ""))
             for n in page.iter("{" + TRACKING + "}identity")
@@ -100,8 +195,9 @@ def inspect_deck(path):
 
 def check_case(name, state):
     require(any(p["ids"] for p in state["slides"]), "Missing tracking IDs")
+    pages = {"charts": len(CHART_KINDS), "template": 3}.get(name, 1)
     require(
-        len(state["slides"]) == (3 if name == "template" else 1),
+        len(state["slides"]) == pages,
         "Unexpected slide count",
     )
     counts = Counter()
@@ -111,6 +207,7 @@ def check_case(name, state):
         "flow": {"groups": 6, "lines": 6, "shapes": 9, "starts": 0, "ends": 0},
         "research": {"charts": 1, "tables": 1},
         "combo": {"charts": 1},
+        "charts": {"charts": len(CHART_KINDS)},
         "template": {"charts": 1, "tables": 1},
         "tower": {"freeforms": 1, "groups": 5, "lines": 7},
         "connectors": {"starts": 2, "ends": 2, "lines": 2},
@@ -216,7 +313,7 @@ img{width:100%;border:1px solid #d0d7de;margin-top:12px}pre{white-space:pre-wrap
             f'<strong class="{s}">{s} {counts.get(s, 0)}</strong>'
             for s in ("PASS", "FAIL", "SKIP")
         ),
-        "<p>自動検査の結果です。文字切れ・重なり・貼り付け後の編集性は別途確認してください。</p>",
+        "<p>自動検査の結果です。文字切れ・重なり・保存後の再編集は別途確認してください。</p>",
     ]
     for row in report["results"]:
         case = row["case"]
@@ -226,6 +323,8 @@ img{width:100%;border:1px solid #d0d7de;margin-top:12px}pre{white-space:pre-wrap
         )
         if row.get("error"):
             html.append("<pre>" + escape(row["error"]) + "</pre>")
+        for warning in row.get("preview", {}).get("warnings", []):
+            html.append("<p>" + escape(warning) + "</p>")
         if row.get("warnings"):
             html.append(
                 "<details><summary>変換時の注意</summary><pre>"

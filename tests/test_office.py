@@ -6,6 +6,7 @@ from pathlib import Path
 from zipfile import ZipFile
 
 import pytest
+import windows_check
 
 from pptx_forge import build, office
 from pptx_forge.cli import main, review
@@ -20,18 +21,22 @@ def deck(tmp_path):
     )
 
 
-def test_copy_by_id(deck, monkeypatch):
-    calls = []
-    monkeypatch.setattr(office, "powerpoint", lambda *args: calls.append(args))
-    for page, key in [(0, "flow"), (2, "flow"), (1, "mix"), (1, "missing")]:
-        with pytest.raises(ValueError):
-            office.copy_shape(deck, page, key)
-    assert not calls
-    office.copy_shape(deck, 1, "flow")
-    assert calls == [("copy", deck, "-Page", "1", "-ShapeId", "2")]
+def test_copy_command_removed(monkeypatch, deck):
+    monkeypatch.setattr(sys, "argv", ["pptx-forge", "copy", str(deck), "--id", "flow"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 2
 
 
-def test_presentation_order_and_lost_ids(tmp_path):
+def test_windows_copy_option_removed(monkeypatch, capsys):
+    monkeypatch.setattr(sys, "argv", ["windows_check.py", "--copy"])
+    with pytest.raises(SystemExit) as exc:
+        windows_check.main()
+    assert exc.value.code == 2
+    assert "--copy" in capsys.readouterr().err
+
+
+def test_presentation_order(tmp_path):
     item = {"type": "rect", "id": "first", "box": [1, 1, 2, 2]}
     second = {**item, "id": "second"}
     data = {"version": 1, "slides": [{"objects": [item]}, {"objects": [item, second]}]}
@@ -46,12 +51,10 @@ def test_presentation_order_and_lost_ids(tmp_path):
                     .replace(b"slide2.xml", b"slide1.xml")
                     .replace(b"swap", b"slide2.xml")
                 )
-            if name == "ppt/slides/slide1.xml":
-                raw = raw.replace(b'id="first"', b'id="lost"')
             out.writestr(name, raw)
-    assert office.resolve_shape(reordered, 1, "second") == 3
-    with pytest.raises(ValueError):
-        office.resolve_shape(reordered, 2, "first")
+    first_slide, second_slide = office.slide_parts(reordered)
+    assert len(first_slide.findall(".//p:sp", office.NS)) == 2
+    assert len(second_slide.findall(".//p:sp", office.NS)) == 1
 
 
 def test_windows_command_arguments(monkeypatch, deck):
@@ -60,13 +63,13 @@ def test_windows_command_arguments(monkeypatch, deck):
 
     def record(args):
         cmd.extend(args)
-        return "PowerPoint 16.0 copy OK"
+        return "PowerPoint 16.0 preview OK"
 
     monkeypatch.setattr(office, "run_command", record)
-    office.copy_shape(deck, 1, "flow")
+    office.powerpoint("preview", deck, "-Destination", str(deck.parent))
     assert "-STA" in cmd and cmd[cmd.index("-Source") + 1] == str(deck)
     assert Path(cmd[cmd.index("-File") + 1]).is_file()
-    assert cmd[-2:] == ["-ShapeId", "2"]
+    assert cmd[-2:] == ["-Destination", str(deck.parent)]
 
 
 def fail(*args):
@@ -130,24 +133,8 @@ def test_real_render(tmp_path, deck):
     assert (output / "slide_01.png").stat().st_size > 1000
 
 
-def test_ambiguous_id_prevents_copy(deck, tmp_path):
-    duplicate = tmp_path / "duplicate.pptx"
-    with ZipFile(deck) as z, ZipFile(duplicate, "w") as out:
-        for name in z.namelist():
-            content = z.read(name)
-            if name == "ppt/slides/slide1.xml":
-                group = content[
-                    content.index(b"<p:grpSp>") : content.rindex(b"</p:grpSp>")
-                    + len(b"</p:grpSp>")
-                ]
-                content = content.replace(b"</p:spTree>", group + b"</p:spTree>")
-            out.writestr(name, content)
-    with pytest.raises(ValueError, match="一意"):
-        office.copy_shape(duplicate, 1, "flow")
-
-
-def test_clipboard_requires_ack(monkeypatch, deck):
+def test_preview_requires_ack(monkeypatch, deck):
     monkeypatch.setattr(office, "sys", type("Platform", (), {"platform": "win32"}))
     monkeypatch.setattr(office, "run_command", lambda args: "")
     with pytest.raises(ValueError, match="成功応答"):
-        office.copy_shape(deck, 1, "flow")
+        office.powerpoint("preview", deck, "-Destination", str(deck.parent))

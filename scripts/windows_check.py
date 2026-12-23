@@ -26,7 +26,8 @@ def inspect_saved(path):
             json.dumps(
                 {
                     "slide": i,
-                    "charts": len(slide.findall(".//c:chart", NS)),
+                    "charts": len(slide.findall(".//c:chart", NS))
+                    + len(slide.findall(".//cx:chart", NS)),
                     "tables": len(slide.findall(".//a:tbl", NS)),
                     "groups": len(slide.findall(".//p:grpSp", NS)),
                     "shapes": len(slide.findall(".//p:sp", NS)),
@@ -49,9 +50,6 @@ def main():
         "--portable",
         action="store_true",
         help="Run LibreOffice checks without desktop PowerPoint",
-    )
-    mode.add_argument(
-        "--copy", action="store_true", help="Replace clipboard with sample group"
     )
     mode.add_argument(
         "--inspect",
@@ -79,8 +77,6 @@ def main():
         ["build", source, "-o", deck, "--no-profile"],
         ["preview", deck, "--renderer", "powerpoint", "-o", run / "preview"],
     ]
-    if args.copy:
-        steps.append(["copy", deck, "--slide", "1", "--id", "flow"])
     log = run / "check.log"
     with log.open("w", encoding="utf-8") as out:
 

@@ -81,6 +81,27 @@ def workbook(rows):
     return buf.getvalue()
 
 
+def worksheet_path(z, sheet_name):
+    sheets = ET.fromstring(z.read("xl/workbook.xml")).findall(f".//{{{S}}}sheet")
+    selected = (
+        [s for s in sheets if s.get("name") == sheet_name] if sheet_name else sheets
+    )
+    if len(selected) != 1:
+        raise ValueError("XLSX の対象シートを sheet で一つ指定してください")
+    rid = selected[0].attrib[f"{{{R}}}id"]
+    rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+    paths = [
+        r.attrib["Target"]
+        for r in rels
+        if r.get("Id") == rid
+        and r.get("Type") == R + "/worksheet"
+        and r.get("TargetMode") != "External"
+    ]
+    if len(paths) != 1:
+        raise ValueError("ワークシートを特定できません")
+    return posixpath.normpath(posixpath.join("xl", paths[0])).lstrip("/")
+
+
 def read_excel(z, sheet_name):
     def xml(path):
         return ET.fromstring(z.read(path))
@@ -88,29 +109,14 @@ def read_excel(z, sheet_name):
     def rich(node):
         return "".join(t.text or "" for t in node.iter(f"{{{S}}}t"))
 
-    sheets = xml("xl/workbook.xml").findall(f".//{{{S}}}sheet")
-    selected = (
-        [s for s in sheets if s.get("name") == sheet_name] if sheet_name else sheets
-    )
-    if len(selected) != 1:
-        raise ValueError("XLSX の対象シートを sheet で一つ指定してください")
-    rid = selected[0].attrib[f"{{{R}}}id"]
-    rels = xml("xl/_rels/workbook.xml.rels")
-    paths = [
-        r.attrib["Target"]
-        for r in rels
-        if r.get("Id") == rid and r.get("Type") == R + "/worksheet"
-    ]
-    if len(paths) != 1:
-        raise ValueError("ワークシートを特定できません")
-    target = posixpath.normpath(posixpath.join("xl", paths[0])).lstrip("/")
+    target = worksheet_path(z, sheet_name)
     shared = (
         [rich(n) for n in xml("xl/sharedStrings.xml")]
         if "xl/sharedStrings.xml" in z.namelist()
         else []
     )
     rows = []
-    keys = []
+    columns = set()
     for row in xml(target).findall(f".//{{{S}}}row"):
         cells = {}
         for cell in row.findall(f"{{{S}}}c"):
@@ -125,10 +131,11 @@ def read_excel(z, sheet_name):
                 val = None
             cells[key] = val
         if cells:
-            if not keys:
-                keys = list(cells)
-            rows.append([cells.get(k) for k in keys])
-    return rows
+            columns.update(cells)
+            rows.append(cells)
+    # A category column can start below an omitted A1. Sort Z before AA.
+    keys = sorted(columns, key=lambda key: (len(key), key))
+    return [[row.get(key) for key in keys] for row in rows]
 
 
 def read_rows(path, sheet):
@@ -161,6 +168,7 @@ def read_rows(path, sheet):
 
 
 def select(obj, base):
+    is_excel = False
     if ("source" in obj) == ("rows" in obj):
         raise ValueError("rows または source の片方が必要です")
     if "source" in obj:
@@ -168,7 +176,9 @@ def select(obj, base):
             raise ValueError("外部データには使用する列を columns で明示してください")
         if not isinstance(obj["source"], str):
             raise ValueError("source はローカルファイル名を指定してください")
-        rows = read_rows(base / obj["source"], obj.get("sheet"))
+        source = base / obj["source"]
+        is_excel = source.suffix.lower() == ".xlsx"
+        rows = read_rows(source, obj.get("sheet"))
     else:
         if "sheet" in obj:
             raise ValueError("sheet には source が必要です")
@@ -180,7 +190,9 @@ def select(obj, base):
     ):
         raise ValueError("rows は見出し行を含む二次元配列です")
     header = rows[0]
-    if not header or not all(isinstance(v, str) and v.strip() for v in header):
+    if not header or not all(
+        (is_excel and v is None) or (isinstance(v, str) and v.strip()) for v in header
+    ):
         raise ValueError("列名が空または不正です")
     names = obj.get("columns", header)
     if (

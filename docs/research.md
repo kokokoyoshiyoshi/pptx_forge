@@ -13,7 +13,7 @@ py -3 -m pptx_forge build examples\combo.json -o outputs\combo.pptx
 py -3 -m pptx_forge review examples\research.json -o outputs\trial --renderer powerpoint
 ```
 
-[散布図と表](../examples/research.json) は同じ [CSV](../examples/research.csv) から取得する。[複合グラフ](../examples/combo.json) はJSON内の値を使う。単体のグラフをコピーする場合は生成後のPPTXに対し `copy outputs\research.pptx --id plot` を指定する。これはクリップボードを置換する。貼り付け後のExcel編集はWindowsで確認が必要。
+[散布図と表](../examples/research.json) は同じ [CSV](../examples/research.csv) から取得する。[複合グラフ](../examples/combo.json) はJSON内の値を使う。
 
 ## 2. データと書式
 
@@ -25,21 +25,54 @@ chart と table はスライド直下に置く。図形と同じ id、name、box
 | source | 設計JSONからの相対パスまたは絶対パス。**使用する列を columns に順番どおり列挙する**。全データ行が対象。提出しない行は入力前に取り除く |
 
 - CSV・TSV・Markdown・JSONはUTF-8。Markdownは区切り行付きの単一の表。セル内の縦棒のエスケープや複数の表は未対応。JSONファイルは rows と同じ二次元配列。
-- XLSXは先頭データ行を見出しとする単純な矩形表を想定。複数シートでは sheet にシート名を指定。セル書式・単位・日付表示は適用しない。数式は保存済みの計算結果を読むため、Excelで再計算・保存してから指定する。欠落値は補間しない。
+- XLSXは先頭データ行を見出しとする単純な矩形表を想定。見出しセルが省略された列も後続行に値があれば読み取る。columns で選択する列には一意の見出しが必要。複数シートでは sheet にシート名を指定。セル書式・単位・日付表示は適用しない。数式は保存済みの計算結果を読むため、Excelで再計算・保存してから指定する。欠落値は補間しない。
 - review は選択結果を履歴の spec.json に展開し、画像を同じ版に複製する。過去の版は原データを変更・移動しても再生成できる。元ファイルの更新を反映する際は元の入力JSONで再実行する。
 - 画像のトリミングは元画像をすべて保存する。隠した部分も復元可能なので、機密部分を含む元画像は使用しない。
 
 ### chart
 
-| 項目 | 動作 |
-|---|---|
-| kind | scatter は数値Xの散布図。line（既定）、column、bar、stacked_column、stacked_bar は第1列をカテゴリにする |
-| combo | 左軸が縦棒。line_series に指定した系列名の配列だけ右軸の折れ線にする。両側に最低1系列が必要 |
-| error_y | 例 `{"生産量":"標準偏差"}`。非負の値を対称な上下誤差として参照。誤差列は凡例・系列から除く。横棒は対象外 |
-| 軸 | x_title、y_title、複合グラフの right_title。log_y は主値軸を底10の対数にする。主系列にゼロ・負値があれば停止 |
-| 書式 | colors にRGBの配列。legend は b / t / l / r / none、gridlines は真偽値。font と font_pt はグラフ全体の既定文字書式 |
+グラフは1つにつき1つの Excel ブックを埋め込みます。PowerPoint の「データの編集」で開くためのブックです。元の Excel ファイルとの同期や既存グラフの書式抽出には対応しません。
 
-X列に続いて系列と誤差列を合わせて最大255列。カスタム誤差の上下別指定、X誤差、任意の系列の軸切替、軸範囲や目盛りの指定、既存グラフからの書式抽出は未対応。
+#### グラフの種類とデータ列
+
+第1行に見出しを指定します。カテゴリ型は第1列が項目名、残りが数値系列です。
+
+| kind | 入力 |
+|---|---|
+| `line`（既定）、`radar` | 折れ線、レーダー。カテゴリ型 |
+| `column`、`bar`、`area` | 縦棒、横棒、面。先頭に `stacked_` で積み上げ、`percent_stacked_` で100%積み上げ |
+| `pie`、`doughnut` | 円は1系列、ドーナツは1系列以上。各系列は非負で合計が正 |
+| `scatter`、`bubble` | 散布図は数値Xと1列以上のY。バブルは数値X、Y、正のサイズの3列 |
+| `stock` | 日付、高値、安値、終値。始値を含める場合は日付の次に挿入。入力順に並ぶ |
+| `contour`、`surface` | 等高線、3D曲面。行名に続けて2行×2系列以上の数値 |
+| `combo` | カテゴリ型。下記の系列と軸の指定を参照 |
+
+3D は `pie`、`line`、縦棒・横棒・面の各形式の末尾に `_3d` を付けます。例は `pie_3d`、`stacked_column_3d` です。
+
+円グラフのオブジェクト例です。スライドの `objects` に配置してください。
+
+```json
+{"type":"chart","id":"share","kind":"pie","box":[20,25,290,140],"rows":[["地域","件数"],["北",32],["南",20],["西",48]],"data_labels":"percent"}
+```
+
+#### 拡張グラフ（ChartEx）
+
+| kind | 入力 |
+|---|---|
+| `histogram` | 行名、観測値の2列。階級数 `bin_count` または階級幅 `bin_size` を指定可能。行名もブックに含まれる |
+| `box_whisker` | 箱ひげ図。カテゴリ、測定値の順。測定値は複数列可。同じ群の観測値は同じカテゴリ名にする |
+| `waterfall` | 項目名と増減額。合計として扱う行は `subtotals` に見出しを除いた0始まりの番号で指定。例は `[0,3]`。合計行には合計額そのものを入力 |
+| `treemap`、`sunburst` | 左から親、子の順に階層を並べ、最後の列に正の数を指定。例は地域、製品、数量 |
+
+**PowerPoint での描画と再編集は未検証です。** LibreOffice での確認では拡張5種類が空白、等高線と曲面が棒グラフになりました。これらの種類は PowerPoint で直接確認してください。[統合診断](windows.md) で全35種類の作例と入力 JSON を生成できます。
+
+#### 系列、軸、書式
+
+- `combo` は従来どおり `"line_series":["収率"]` で右軸の折れ線を指定できます。残りは左軸の縦棒です。別の組み合わせでは `line_series` を省き、全系列を `"series":{"件数":{"kind":"column"},"単価":{"kind":"line","axis":"right"}}` の形で指定します。種類は column、stacked_column、area、stacked_area、line。軸は left（既定）か right。主軸が必須です。
+- `x_title`、`y_title`、`right_title` は軸名です。数値軸には最小値・最大値・主目盛間隔を `y_min`、`y_max`、`y_major` で指定します。散布図・バブルのX軸は `x_`、複合グラフの右軸は `right_` に置き換えます。横棒の数値軸は `y_` です。通常形式の `log_y` は正の主系列を底10の対数表示にします。
+- `data_labels` は true または `"value"` で値を表示。円・ドーナツでは `"percent"` で割合、`"both"` で両方を表示します。等高線・曲面は対象外です。
+- `error_y` は `{"生産量":"標準偏差"}` のように非負の対称誤差列を指定します。column、stacked_column、line、scatter、area、combo が対象です。誤差列は系列から除きます。
+- `colors` はRGB配列、`legend` は b / t / l / r / none、`gridlines` は真偽値、`font` と `font_pt` は文字書式です。曲面、等高線、階層グラフ、ウォーターフォールの塗りは Office 側の配色に従います。入力は先頭列を含めて最大256列です。
 
 ### table と image
 

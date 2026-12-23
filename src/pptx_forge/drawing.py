@@ -7,14 +7,18 @@ from itertools import count
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
-from .chart import chart_part
+from .chart import OPTIONS, chart_part
 from .connections import line_geometry, site
 from .data import select
-from .package import A, C, P, R, add, solid, tree
+from .package import CX, A, C, P, R, add, solid, tree
 
 UNITS = {"mm": 36000, "pt": 12700, "in": 914400}
 SIZES = {"16:9": (12192000, 6858000), "4:3": (9144000, 6858000)}
 PRESETS = {
+    "triangle": "triangle",
+    "star": "star5",
+    "circle": "ellipse",
+    "square": "rect",
     "rect": "rect",
     "round_rect": "roundRect",
     "ellipse": "ellipse",
@@ -333,6 +337,7 @@ class Drawing:
                 "log_y",
                 "error_y",
                 "line_series",
+                *OPTIONS,
                 "right_title",
             }
             if chart
@@ -374,8 +379,14 @@ class Drawing:
                 )
             string(obj.get("font", "Meiryo UI"))
             require(1 <= number(obj.get("font_pt", 16)) <= 4000, "font_pt が不正です")
-            self.assets.append(("chart", *chart_part(obj, rows)))
-            add(data, "c:chart").set(f"{{{R}}}id", f"rId{1 + len(self.assets)}")
+            part, book = chart_part(obj, rows)
+            extended = part.tag == f"{{{CX}}}chartSpace"
+            if extended:
+                data.set("uri", CX)
+            self.assets.append(("chartEx" if extended else "chart", part, book))
+            add(data, "cx:chart" if extended else "c:chart").set(
+                f"{{{R}}}id", f"rId{1 + len(self.assets)}"
+            )
             return
         table = add(data, "a:tbl")
         add(table, "a:tblPr", firstRow=1)
@@ -465,6 +476,14 @@ class Drawing:
         self.ids.add(key)
         try:
             kind = string(obj.get("type"))
+            from .diagrams import PATTERNS, diagram_shapes
+
+            if kind in PATTERNS:
+                return self.group(parent, obj, diagram_shapes(obj, self.scale))
+            if kind == "gantt":
+                from .gantt import gantt_shapes
+
+                return self.group(parent, obj, gantt_shapes(obj, self.scale))
             if kind == "group":
                 fields(obj, COMMON | {"children"})
                 children = obj.get("children")

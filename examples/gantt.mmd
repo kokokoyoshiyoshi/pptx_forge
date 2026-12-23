@@ -1,0 +1,14 @@
+gantt
+    title 試作から量産判定までの開発計画
+    dateFormat YYYY-MM-DD
+    section 設計
+    仕様確定 :done, spec, 2027-03-15, 2w
+    試作設計 :active, design, after spec, 3w
+    設計審査 :milestone, review, after design, 0d
+    section 製造
+    部材調達 :parts, 2027-04-05, 3w
+    試作品の製作 :make, after parts design, 2w
+    section 評価
+    耐久試験 :test, after make, 3w
+    報告書提出 :crit, milestone, report, 2027-05-28, 0d
+    量産判定 :milestone, decision, after test, 0d

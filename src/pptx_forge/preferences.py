@@ -12,11 +12,16 @@ from .drawing import PRESETS, ROLES, SIZES, compile_deck, require, string
 
 TEXT_KEYS = {"font", "font_pt", "color", "bold", "align", "fill", "stroke", "line_pt"}
 KEYS = {role: TEXT_KEYS for role in ROLES} | {
+    "gantt": {"symbols"},
     "chart": {"colors", "legend", "gridlines", "font", "font_pt"},
     "table": {"header_fill", "font", "font_pt", "align"},
     "route": {"stroke", "line_pt", "start", "end"},
 }
 SAMPLES = {
+    "gantt": {
+        "type": "gantt",
+        "tasks": [{"name": "工程", "markers": [{"date": "2027-01-01"}]}],
+    },
     "chart": {"type": "chart", "rows": [["x", "y"], [1, 2]]},
     "table": {"type": "table", "rows": [["x", "y"], [1, 2]]},
     "route": {"type": "route", "points": [[1, 1], [2, 2]]},
@@ -77,7 +82,10 @@ def apply_settings(spec, settings):
                 for field in KEYS.get(scope, ()):
                     key = f"{scope}.{field}"
                     if key in settings:
-                        obj.setdefault(field, deepcopy(settings[key]))
+                        if key == "gantt.symbols" and isinstance(obj.get(field), dict):
+                            obj[field] = settings[key] | obj[field]
+                        else:
+                            obj.setdefault(field, deepcopy(settings[key]))
 
     slides = result.get("slides")
     if isinstance(slides, list):

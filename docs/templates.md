@@ -30,7 +30,18 @@ review は履歴の metadata.json に原本のファイル名、SHA-256、既存
 2. `pptx-forge layouts templates/local/base.pptx` を実行する。size_mm、layouts の index、name、slots と box_mm、マスターのテーマ色 colors とフォント fonts を確認する。
 3. [設計例](../examples/template.json)を参考に、各ページに layout を、図形には slot または box を指定する。作例の枠番号は別テンプレートに流用せず一覧を確認する。
 4. `pptx-forge review plan.json --template templates/local/base.pptx -o outputs/report` を実行する。必要なら `--profile 提出先` を付ける。
-5. 既存ページ数を足して追加ページの番号を確認する。例えば原本1枚＋追加2枚では、追加した1枚目のグラフは `copy 出力ファイル.pptx --slide 2 --id plot` の対象。コピーはWindows専用。
+5. 既存ページ数を足して追加ページの番号を確認する。例えば原本1枚＋追加2枚では、追加した1枚目のグラフは2枚目のスライドにある。
+
+### スライドマスターの画像を確認する
+
+```sh
+pptx-forge layouts templates/local/base.pptx --extract-images outputs/master-images
+```
+
+- `masters[].images` に各マスターの画像、画像で塗りつぶした図形、背景画像を表示する。`masters[].path` は各レイアウトの `master` と対応する。
+- `box_mm` はスライド左上からの左・上・幅・高さ。グループの拡縮・反転・回転を反映した外接矩形を返す。座標が取得できない画像は `null`。背景画像はスライド全体を示す。
+- `--extract-images` を付けると、`part` と `svg_part` が参照する埋め込みデータを新規ディレクトリに展開する。同じ部品は一度だけ保存し、`image_files` にファイル名を返す。トリミングや色効果を適用する前の原本が得られる。
+- 対象はマスターに直接定義された埋め込み画像。レイアウトや個別スライドにだけある画像、外部リンク、テーマによる背景画像は対象外。
 
 ## 3. 選択と優先順位
 

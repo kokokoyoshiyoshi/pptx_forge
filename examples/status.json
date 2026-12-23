@@ -1,0 +1,7 @@
+{
+  "spec": {"progress":100, "actual":{"start":"2027-03-18","end":"2027-05-08"}},
+  "design": {"progress":100, "actual":{"start":"2027-05-09","end":"2027-07-10"}},
+  "parts": {"progress":100, "actual":{"start":"2027-06-05","end":"2027-07-24"}},
+  "make": {"progress":65, "actual":{"start":"2027-08-03","end":"2027-09-12"}},
+  "test": {"progress":0}
+}

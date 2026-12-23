@@ -1,0 +1,13 @@
+gantt
+    title 新製品の開発計画
+    dateFormat YYYY-MM-DD
+    要件定義 :done, spec, 2027-03-15, 2027-05-01
+    試作設計 :active, design, after spec, 2027-07-01
+    設計審査 :milestone, 2027-06-30, 0d
+    部材調達 :parts, 2027-06-15, 2027-08-01
+    試作品製作 :make, after design parts, 2027-10-01
+    耐久試験 :test, after make, 2027-12-15
+    試験報告期限 :crit, milestone, 2027-12-20, 0d
+    量産準備 :prep, after test, 2028-03-01
+    量産判定 :milestone, after prep, 0d
+    初回生産 :production, after prep, 2028-04-15

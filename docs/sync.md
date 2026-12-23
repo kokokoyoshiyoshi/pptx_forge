@@ -2,6 +2,65 @@
 
 **最新版の PPTX と同期 JSON を対にして使います。** PPTX に保存された図形・テーマ・グラフ・ノートを引き継ぎます。古い設計 JSON からの再生成は手動変更を失うため避けてください。
 
+## 逆変換と再生成
+
+`reverse` は既存の PPTX を新規フォルダーに展開し、編集用の `spec.json` と再生成に必要な部品を保存します。元の PPTX を移動した後も、フォルダー一式から再生成できます。
+
+```sh
+pptx-forge reverse existing.pptx -o outputs/extracted
+pptx-forge validate outputs/extracted/spec.json
+pptx-forge build outputs/extracted/spec.json -o outputs/revised.pptx
+```
+
+| 出力 | 内容 |
+|---|---|
+| `spec.json` | ページ順、図形・文字・位置、表とグラフの値、レイアウト、参照先、部品一覧 |
+| `parts/` | 元のスライド、テーマ、マスター、ノート、参照情報などの XML および関連部品 |
+| `images/`・`media/`・`charts/` | 元の画像、動画・音声、グラフ用の埋め込み Excel |
+| `attachments/`・`notes/` | 埋め込みファイル、対応する OLE の中身、ページ別の発表者ノート本文 |
+| `previews/`・`report.json` | 再生成版のページ別 PNG と、元資料との比較結果・抽出時の警告 |
+
+該当するデータがある場合に各フォルダーを作成します。PowerPoint が保存した部品名と抽出先の対応は `parts`、抽出した OLE の中身はレポートの `unpacked` にあります。対応外の OLE は .bin のまま保存します。外部リンク先のファイルは取得しません。
+
+### JSON の編集方法
+
+1. `spec.json` の `slides` → `objects` で対象を探します。図形名や `shape_id` も使えます。
+2. `text`、`name`、`box_mm`、`points_mm`、`table_cells`、`chart_cells` の必要な値を編集します。文字サイズを一律に指定する場合は `font_pt` を数値にします。編集条件は [変更指示](#変更指示-json) と共通です。
+3. 混在書式の部分置換やページの複製には、最上位の `changes` に変更指示を入れます。並べ替えと同時に図形も修正する場合は、両方を `changes` にまとめます。
+4. `validate` で確認し、`build` で新しい名前に保存します。Python では `from pptx_forge import reverse` で抽出し、`build` の `base_dir` に抽出フォルダーを指定します。
+
+`pptx-forge-reverse-v1` は元の部品を使う専用形式です。`appearance` は直接指定された書式、`layouts` は元のレイアウトを確認するための項目です。テーマ・書式・SmartArt などは元の XML から復元します。元の書式を優先し、プロファイルの既定値は適用しません。
+
+部品ファイルは抽出した状態で保管してください。グラフは `chart_cells` で更新するとブックにも反映されます。ノートのテキストと OLE から取り出した中身は閲覧用です。非表示ページや埋め込みデータも含むため、抽出フォルダーは元資料と同じ範囲で管理してください。
+
+### 比較結果
+
+抽出直後に未編集の JSON から一時的に再生成します。`changed_parts` は展開後の内容が異なる部品名、`changed_preview_pages` は同じ描画方法で出力した PNG ファイルが異なるページ番号です。空配列は一致、`null` は画像比較未実施を示します。
+
+既定の `--renderer auto` は PowerPoint、LibreOffice の順で描画を試します。描画環境がなくても抽出と部品比較は行います。`--renderer none` で画像の生成と比較を省略できます。
+
+## Python API
+
+`pptx_forge` をインポートできる Python 環境で、手元の PPTX を直接操作できます。同期用 JSON の作成は不要です。
+
+```python
+from pptx_forge import Presentation
+
+deck = Presentation("outputs/flow.pptx")
+title = deck.find_shape(1, id="title")
+plan = deck.plan([{"slide": 1, "id": title["id"], "text": "試料調製の手順"}])
+print(plan.changes)
+
+# 内容を確認してから保存する
+report = plan.save_as("outputs/flow-revised.pptx")
+```
+
+- `deck.slides` はスライドごとの `objects` と `warnings` を返します。図形のテキストや座標は `sync` と同じ項目です。
+- `find_shape` は1始まりのスライド番号と、完全一致する `id`、`name`、`shape_id`（整数）のいずれかを受け取ります。折れ線の区間には `id` と `segment` を指定します。
+- 追跡 ID がない図形は、取得した `int(shape["shape_id"])` と `shape["name"]` を変更指示の `shape_id` と `expected_name` に指定します。
+- `plan` は下記の変更指示と同じ形式の辞書のリストを検証します。`plan.changes` で構造の差分を確認でき、`save_as` は検証済みの内容を新しいファイルに保存します。見た目は [プレビュー](../README.md#プレビューと貼り付け) で確認できます。
+- 対象なしは `ShapeNotFoundError`、候補が複数または ID が競合する場合は `AmbiguousShapeError`、原本が読み取り後に更新された場合は `SourceChangedError` が発生します。いずれも `ValueError` のサブクラスです。保存先が既にある場合は `FileExistsError` が発生します。
+
 ## Windows で試す
 
 配布 ZIP を展開し、README.md のあるフォルダーで PowerShell を開きます。Python 3.11 以上を使います。以下は架空の作例です。latest.pptx はタイトルと混合条件をプログラムで修正した模擬版です。
@@ -43,7 +102,25 @@ py -3 -m pptx_forge preview outputs/check/revised.pptx --renderer powerpoint -o 
 
 ## 変更指示 JSON
 
-配列の各要素に slide（現在の表示順、1始まり）と id（生成時の識別子）を指定します。折れ線の各直線には segment（1始まり）も指定します。同一図形への操作は1要素にまとめます。座標はグループの内外ともスライド左上基準の mm です。
+### スライドの複製・並べ替え
+
+2ページの資料を「元の2ページ目 → 元の1ページ目 → 2ページ目の複製」の順にし、複製先だけタイトルを変更する例です。`Presentation.plan` と CLI の `patch --changes` で同じ配列を使います。
+
+```json
+[
+  {"slide_order":[2,1,2]},
+  {"slide":3,"id":"title","text":"補足資料"}
+]
+```
+
+- `slide_order` は先頭の要素に単独で1回指定します。元のページ番号を1始まりですべて含めてください。初出は元のスライド、同じ番号の2回目以降はそれぞれ独立した複製です。
+- 複製は図形編集の前に行います。後続の `slide` は並べ替え後のページ番号です。差分の `slide_order` と `slide_copy` には内部のスライド ID が表示されます。
+- 複製先は元のレイアウトと画像を参照し、ノート・グラフ・埋め込みブックは個別に持ちます。他ページへのリンクは元のリンク先を保ちます。コメント付きページの複製は対象外です。
+- セクションの開始位置を維持し、元の総ページ数を超えた分は最後のセクションに入れます。
+
+### 図形の編集
+
+図形ごとに slide（編集時の表示順、1始まり）と id（生成時の識別子）を指定します。折れ線の各直線には segment（1始まり）も指定します。同一図形への操作は1要素にまとめます。座標はグループの内外ともスライド左上基準の mm です。
 
 | 項目 | 内容 |
 |---|---|
@@ -51,7 +128,21 @@ py -3 -m pptx_forge preview outputs/check/revised.pptx --renderer powerpoint -o 
 | box_mm | [左, 上, 幅, 高さ]。グループ・画像・グラフも対応。表は移動のみ |
 | points_mm | [[始点X, 始点Y], [終点X, 終点Y]]。独立直線の向きも変更可能。隣接線は自動追従しません |
 | name | 選択ウィンドウの表示名 |
-| text / font_pt | 文字列 / 明示文字サイズ。文字置換は各段落が単一ランで段落数が同じ場合のみ。フィールド・段落内改行は対象外 |
+| text | 図形の全文を指定。各段落が単一ランで段落数が同じ場合に使用 |
+| replace_text | `{"from":"置換前","to":"置換後"}`。同じ段落内なら太字や色などの書式ランをまたぐ文字列も指定可能 |
+| font_pt | 図形内の各ランの明示文字サイズ |
+| table_cells | 表の左上を A1 としたセル番地と新しい値 |
+| chart_cells | グラフが参照する埋め込み Excel のセル番地と新しい値 |
+
+混在書式の図形で「100秒」を「2分30秒」に変更します。
+
+```json
+[{"slide":1,"id":"label","replace_text":{"from":"100秒","to":"2分30秒"}}]
+```
+
+`from` は図形内で完全一致が1箇所の空でない文字列を指定します。`to` を空文字列にすると一致箇所を削除します。置換後の文字は一致の先頭文字の書式を引き継ぎ、前後の文字はそれぞれ元の書式を保ちます。
+
+`replace_text` と `text` は併用できません。`replace_text` の指定文字列に改行は使えません。フィールド・段落内改行を含む図形は文字編集の対象外です。
 
 例として2枚目のグラフを拡大します。配置と周囲の衝突はプレビューで確認します。
 
@@ -65,10 +156,64 @@ py -3 -m pptx_forge preview outputs/check/revised.pptx --renderer powerpoint -o 
 [{"slide":1,"shape_id":42,"expected_name":"注釈","move_mm":[0.5,0]}]
 ```
 
+## 表・グラフのデータ更新
+
+[散布図と表の作例](../examples/research.json)で、表の見出しとグラフの系列名を「試料A」に、最初の測定値を 34.5 に変更します。Python の `plan` と CLI の `patch --changes` で同じ配列を使えます。
+
+```json
+[
+  {"slide":1,"id":"results","table_cells":{"B1":"試料A","B2":34.5}},
+  {"slide":1,"id":"plot","chart_cells":{"B1":"試料A","B2":34.5}}
+]
+```
+
+1. `sync` または `find_shape` で `table_cells` と `chart_cells` の番地・現在値を確認します。表とグラフはそれぞれ変更対象に指定します。
+2. 更新するセルだけを大文字の番地で指定します。表の値は文字列または数値です。書式が混在するセルの部分置換には `"B2":{"replace_text":{"from":"32","to":"34.5"}}` を使えます。
+3. グラフの項目名や系列名には文字列、数値には JSON の数値を指定します。同じセルを参照する全系列や誤差範囲と埋め込み XLSX を一緒に更新します。
+4. 差分を確認して別名保存し、PowerPoint の「データの編集」で変更後の値を確認します。
+
+表は既存の未結合セルが対象です。グラフは同一シート上の列方向の連続範囲と既存のデータ点に対応します。行・列・系列の増減、外部リンク、共有ブック、参照範囲内の数式は対象外です。指定外の参照セルでグラフとブックの値が異なる場合は保存を中止します。
+
 ## 同期範囲と復旧
 
 - live.json は部分修正用の現況データです。build 用の spec.json への完全な逆変換は行いません。slides の objects は背面順に親子を展開し、parent が親の識別子です。前回版の指定は任意です。
 - 同一資料の版間で slide_id と追跡 ID・区間を比較します。追跡 ID がない場合の数値 ID は対応候補です。コピー、ID変更、別資料への貼り付けでは追加・削除として現れる場合があります。重複した対象の自動修正は停止します。
-- font_pt はランごとの明示値、format_hash は直接指定の書式などの変化を検出します。継承後の見た目は判定しません。changed_parts は内部部品の差です。表のセル、グラフのデータ、未知要素は内容を再構成せず保持します。再保存だけでも差が出る場合があります。
+- font_pt はランごとの明示値、format_hash は直接指定の書式などの変化を検出します。継承後の見た目は判定しません。changed_parts は内部部品の差です。未知要素は保持します。再保存だけでも差が出る場合があります。
 - 座標操作は1要素につき1種類です。回転した図形や回転グループ内、配置情報のない図形は座標変更できません。親と子の座標を変える場合は別の版に分け、毎回同期します。矢印の向きは始終点を逆にします。
 - SHA-256 が異なる場合は最新版で sync をやり直し、修正対象を再確認します。出力先が存在する場合は新しい版名を指定します。patch は全件の検証後に別名で保存し、表示確認は preview で行います。レビュー履歴は自動採番されないため、版ごとに保存先を分けます。
+
+## レイアウト操作
+
+既存 PPTX から1ページを選んで、移動の計画と外接矩形の検査結果を取得します。AI も人も同じ JSON を使用します。保存は単発で、後から PowerPoint で自由に移動できます。
+
+```sh
+pptx-forge layout original.pptx --request layout.json --html comparison.html
+pptx-forge layout original.pptx --request layout.json -o arranged.pptx
+```
+
+`layout.json` の例です。見出しを固定し、左側に4図を2列で配置し、右側には注釈を縦に並べます。
+
+```json
+{
+  "slide": 1, "locked": ["title"],
+  "operations": [
+    {"action":"split","region":[15,35,308,140],"ratio":[65,35],"names":["left","right"],"gap_mm":8},
+    {"action":"grid","region":"left","targets":["a","b","c","d"],"columns":2,"gap_mm":5},
+    {"action":"stack","region":"right","targets":["note1","note2"],"direction":"vertical","gap_mm":4}
+  ]
+}
+```
+
+- `{"slide":1}` だけで現状を検査できます。`targets` は追跡 ID の配列です。追跡 ID がない場合は sync の shape_id を整数で指定します。対象は最上位図形・グループです。接続線・回転図形・座標不明などの除外対象は `skipped` に表示します。
+- 座標は mm です。`region` は [左, 上, 幅, 高さ]、領域名、またはページ全体の `"slide"`。方向は horizontal（既定）または vertical です。
+- `before` と `after` に重なり・領域外の候補を返します。HTML は外接矩形の比較です。グループ内部、実際の文字切れ、意図した重なりの判定はプレビューで確認します。重なりは警告扱い、領域外への移動や固定対象の変更は保存時までに停止します。
+
+| action | 配置方法 |
+|---|---|
+| align | `edge` に left、center、right、top、middle、bottom。領域または先頭の図形を基準に揃える |
+| distribute / stack | distribute は現在の順で空き幅を均等化。stack は指定順に gap_mm 間隔で配置。領域指定時は直交方向も領域の始点に揃える |
+| split / grid | split は ratio 比で分割して names で命名。grid は columns 列の各区画の中央に指定順で配置。どちらも gap_mm を指定可 |
+| move / swap | move は `move_mm:[右,下]` だけ相対移動。swap は2図形の左上の位置を交換 |
+| match_size | 標準図形・文字枠で先頭図形に合わせる。`dimension` に width、height、both を明示したときだけ寸法を変更 |
+
+Python からは `report = deck.layout(request)` で同じ計画を取得できます。`report["edits"]` が空でない場合に `deck.plan(report["edits"]).save_as("arranged.pptx")` で保存します。

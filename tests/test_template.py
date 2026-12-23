@@ -10,8 +10,9 @@ from zipfile import ZipFile
 import pytest
 
 from pptx_forge import build, validate
+from pptx_forge.cli import main
 from pptx_forge.office import preview, slide_parts
-from pptx_forge.package import NS
+from pptx_forge.package import NS, OPC, R
 from pptx_forge.template import PRESENTATION, RELATIONS, TYPES, Template
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -69,6 +70,87 @@ def test_layout_and_append(brand, tmp_path):
         assert b"slideLayout2.xml" in z.read("ppt/slides/_rels/slide2.xml.rels")
         assert b"accent2" in z.read("ppt/charts/chart2_1.xml")
         assert b"EXCLUDED" not in z.read("ppt/charts/chart2_1.xml")
+
+
+def test_master_image_report_and_extraction(brand, tmp_path, monkeypatch, capsys):
+    source = tmp_path / "with-logo.pptx"
+    master_path = "ppt/slideMasters/slideMaster1.xml"
+    rels_path = "ppt/slideMasters/_rels/slideMaster1.xml.rels"
+    image_path = "ppt/media/logo.svg"
+    logo = b'<svg xmlns="http://www.w3.org/2000/svg" width="1" height="1"/>'
+    with ZipFile(brand) as archive:
+        parts = {name: archive.read(name) for name in archive.namelist()}
+    master = ET.fromstring(parts[master_path])
+    canvas = master.find("p:cSld", NS)
+    assert canvas is not None
+    tree = canvas.find("p:spTree", NS)
+    assert tree is not None
+    canvas.insert(
+        0,
+        ET.fromstring(f"""
+        <p:bg xmlns:p="{NS["p"]}" xmlns:a="{NS["a"]}" xmlns:r="{R}">
+        <p:bgPr>
+          <a:blipFill><a:blip r:embed="logo"/></a:blipFill>
+        </p:bgPr>
+        </p:bg>
+        """),
+    )
+    tree.append(
+        ET.fromstring(f"""
+        <p:grpSp xmlns:p="{NS["p"]}" xmlns:a="{NS["a"]}" xmlns:r="{R}">
+          <p:grpSpPr><a:xfrm rot="5400000">
+            <a:off x="360000" y="720000"/><a:ext cx="1440000" cy="720000"/>
+            <a:chOff x="0" y="0"/><a:chExt cx="720000" cy="360000"/>
+          </a:xfrm></p:grpSpPr>
+          <p:pic>
+            <p:nvPicPr><p:cNvPr id="99" name="Logo"/></p:nvPicPr>
+            <p:blipFill><a:blip r:embed="logo"/></p:blipFill>
+            <p:spPr><a:xfrm>
+              <a:off x="72000" y="36000"/><a:ext cx="144000" cy="72000"/>
+            </a:xfrm></p:spPr>
+          </p:pic>
+        </p:grpSp>
+        """)
+    )
+    rels = ET.fromstring(parts[rels_path])
+    ET.SubElement(
+        rels,
+        f"{{{OPC}}}Relationship",
+        {"Id": "logo", "Target": "../media/logo.svg", "Type": R + "/image"},
+    )
+    parts.update(
+        {
+            master_path: ET.tostring(master),
+            rels_path: ET.tostring(rels),
+            image_path: logo,
+        }
+    )
+    with ZipFile(source, "w") as archive:
+        for name, data in parts.items():
+            archive.writestr(name, data)
+
+    before = source.read_bytes()
+    output = tmp_path / "images"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["pptx-forge", "layouts", str(source), "--extract-images", str(output)],
+    )
+    assert main() == 0
+    report = json.loads(capsys.readouterr().out)
+    (master_info,) = report["masters"]
+    assert master_info["path"] == report["layouts"][0]["master"]
+    background, picture = master_info["images"]
+    assert background["kind"] == "background"
+    assert background["box_mm"] == [0, 0, *report["size_mm"]]
+    assert picture["name"] == "Logo"
+    assert picture["box_mm"] == [34, 14, 4, 8]
+    assert report["image_files"] == {image_path: "image-001.svg"}
+    assert list(output.iterdir()) == [output / "image-001.svg"]
+    with pytest.raises(FileExistsError):
+        Template(source).describe(extract_images=output)
+    assert (output / "image-001.svg").read_bytes() == logo
+    assert source.read_bytes() == before
 
 
 def test_template_size_and_overrides(tmp_path):

@@ -29,7 +29,11 @@ def test_suite_isolates_errors(tmp_path, monkeypatch):
     assert diagnostics.suite("libreoffice", tmp_path) == 1
     folder = next(tmp_path.iterdir())
     report = json.loads((folder / "report.json").read_text(encoding="utf8"))
-    assert report["summary"] == {"FAIL": 1, "PASS": 6, "SKIP": 1}
+    assert report["summary"] == {
+        "FAIL": 1,
+        "PASS": len(diagnostics.CASES) - 1,
+        "SKIP": 1,
+    }
     assert report["results"][0]["stage"] == "save-reopen"
     assert "&lt;not-saved&gt;" in (folder / "report.html").read_text(encoding="utf8")
 

@@ -2,20 +2,29 @@ import argparse
 import json
 import platform
 import sqlite3
+from datetime import date
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from . import build, load_template, validate
+from . import Presentation, build, load_template, validate
 from . import preferences as prefs
 from .data import select
+from .gantt import SYMBOLS
+from .layout import layout_html
 from .learning import infer
-from .office import copy_shape, preview
+from .mermaid import convert_gantt
+from .office import preview
 from .patch import patch
+from .preflight import inspect_deck, viewer
+from .reverse import is_reverse, reverse, snapshot_parts
 from .svg import convert_svg
 from .sync import save_json, sync
 
 
 def snapshot(spec, base, revision):
     """Freeze the selected rows and embedded images for independent rebuilds."""
+    if is_reverse(spec):
+        return snapshot_parts(spec, base, revision)
     assets = 0
 
     def visit(obj):
@@ -42,8 +51,12 @@ def snapshot(spec, base, revision):
 def review(spec_path, project, renderer, profile=None, template=None, layout=None):
     """Preserve each attempt, including a partially failed render."""
     raw = spec_path.read_bytes()
+    spec = json.loads(raw.decode("utf-8-sig"))
+    if is_reverse(spec):
+        profile = None
     settings = prefs.read_profile(profile) if profile else {}
-    spec = prefs.apply_settings(json.loads(raw.decode("utf-8-sig")), settings)
+    if settings:
+        spec = prefs.apply_settings(spec, settings)
     base = load_template(template)
     validate(spec, base_dir=spec_path.parent, template=base, layout=layout)
     history = project / "history"
@@ -140,12 +153,71 @@ def main():
         else:
             cmd.add_argument("--snapshot", type=Path, required=True)
             cmd.add_argument("--changes", type=Path, required=True)
+    check = commands.add_parser(
+        "preflight", help="Officeを起動せずにスライドを簡易表示・検査"
+    )
+    check.add_argument("source", type=Path)
+    check.add_argument("-o", "--out", type=Path, required=True)
+    check.add_argument("--report", type=Path)
+    check.add_argument(
+        "--min-gap",
+        type=float,
+        default=0,
+        help="内容間の最小余白（mm、既定は無効）",
+    )
+    check.add_argument("--min-font", type=float, default=12)
+    arrange = commands.add_parser("layout")
+    arrange.add_argument("source", type=Path)
+    arrange.add_argument("--request", type=Path, required=True)
+    arrange.add_argument("--html", type=Path)
+    arrange.add_argument("-o", "--out", type=Path)
+    extract = commands.add_parser("reverse")
+    extract.add_argument("source", type=Path)
+    extract.add_argument("-o", "--out", type=Path, required=True)
+    extract.add_argument(
+        "--renderer",
+        choices=("auto", "powerpoint", "libreoffice", "none"),
+        default="auto",
+    )
+    gantt = commands.add_parser(
+        "import-gantt", help="Mermaid gantt を PPTX または JSON に変換"
+    )
+    gantt.add_argument("source", type=Path)
+    gantt.add_argument("-o", "--out", type=Path, required=True)
+    gantt.add_argument(
+        "--start-month",
+        metavar="YYYY-MM",
+        help="指定月から12か月の年間・四半期・月間を一括出力",
+    )
+    gantt.add_argument("--start", metavar="YYYY-MM-DD", help="表示開始日（含む）")
+    gantt.add_argument("--end", metavar="YYYY-MM-DD", help="表示終了日（含む）")
+    gantt.add_argument("--unit", choices=("day", "week", "month"))
+    gantt.add_argument(
+        "--delays", action="store_true", help="工程全体の遅延・後続影響を末尾に追加"
+    )
+    gantt.add_argument("--status", type=Path, help="工程ID別の進捗・実績JSON")
+    gantt.add_argument(
+        "--today",
+        nargs="?",
+        const=date.today().isoformat(),
+        metavar="YYYY-MM-DD",
+        help="本日線を表示。日付指定で基準日を変更",
+    )
+    gantt.add_argument("--milestone", choices=SYMBOLS)
+    gantt.add_argument("--deadline", choices=SYMBOLS)
     svg = commands.add_parser("import-svg")
     svg.add_argument("source", type=Path)
     svg.add_argument("-o", "--out", type=Path, required=True)
     svg.add_argument("--box", type=float, nargs=4, metavar=("X", "Y", "W", "H"))
-    commands.add_parser("layouts").add_argument("source", type=Path)
-    for name in ("build", "validate", "preview", "review", "copy"):
+    layouts = commands.add_parser("layouts")
+    layouts.add_argument("source", type=Path)
+    layouts.add_argument(
+        "--extract-images",
+        type=Path,
+        metavar="DIR",
+        help="マスターの埋め込み画像を新規ディレクトリに展開",
+    )
+    for name in ("build", "validate", "preview", "review"):
         cmd = commands.add_parser(name)
         cmd.add_argument("source", type=Path)
         if name in ("build", "review", "validate"):
@@ -164,16 +236,117 @@ def main():
                 choices=("auto", "powerpoint", "libreoffice"),
                 default="auto",
             )
-        if name == "copy":
-            cmd.add_argument("--slide", type=int, default=1)
-            cmd.add_argument("--id", required=True)
     args = parser.parse_args()
     try:
-        if args.command == "import-svg":
+        if args.command == "preflight":
+            if args.out.suffix.lower() != ".html" or (
+                args.report and args.report.suffix.lower() != ".json"
+            ):
+                raise ValueError("出力は .html、--report は .json を指定してください")
+            if args.out.exists() or (args.report and args.report.exists()):
+                raise ValueError("出力ファイルが既に存在します")
+            source = args.source
+            if source.suffix.lower() == ".json":
+                spec = json.loads(source.read_text(encoding="utf-8-sig"))
+                if not is_reverse(spec):
+                    spec = prefs.apply_settings(spec, prefs.read_profile("default"))
+                with TemporaryDirectory() as folder:
+                    path = build(
+                        spec, Path(folder) / "preview.pptx", base_dir=source.parent
+                    )
+                    report = inspect_deck(path, args.min_font, args.min_gap)
+            else:
+                report = inspect_deck(source, args.min_font, args.min_gap)
+            args.out.parent.mkdir(parents=True, exist_ok=True)
+            with args.out.open("x", encoding="utf8") as stream:
+                stream.write(viewer(report, source.name))
+            pages = [
+                {
+                    "slide": i,
+                    "issues": p["issues"],
+                    "visual_review": p["visual_review"],
+                    "text_checks": p["text_checks"],
+                }
+                for i, p in enumerate(report["pages"], 1)
+            ]
+            if args.report:
+                save_json(args.report, {"pages": pages})
+            print(
+                json.dumps(
+                    {
+                        "html": str(args.out),
+                        "pages": len(pages),
+                        "issues": sum(len(p["issues"]) for p in pages),
+                        "visual_review": sum(len(p["visual_review"]) for p in pages),
+                    },
+                    ensure_ascii=False,
+                )
+            )
+        elif args.command == "import-gantt":
+            symbols = {
+                k: getattr(args, k)
+                for k in ("milestone", "deadline")
+                if getattr(args, k)
+            }
+            status = None
+            if args.status:
+                status = json.loads(args.status.read_text(encoding="utf-8-sig"))
+                if not isinstance(status, dict):
+                    raise ValueError("実績は工程ID別のオブジェクトで指定してください")
+            spec = convert_gantt(
+                args.source.read_text(encoding="utf-8-sig"),
+                start=args.start,
+                end=args.end,
+                unit=args.unit,
+                symbols=symbols,
+                start_month=args.start_month,
+                status=status,
+                today=args.today,
+                delays=args.delays,
+            )
+            if args.out.suffix.lower() == ".json":
+                validate(spec)
+                save_json(args.out, spec)
+            elif args.out.suffix.lower() == ".pptx":
+                build(
+                    prefs.apply_settings(spec, prefs.read_profile("default")), args.out
+                )
+            else:
+                raise ValueError("出力は .json または .pptx を指定してください")
+            print(args.out)
+        elif args.command == "import-svg":
             spec = convert_svg(args.source, args.box)
             validate(spec)
             save_json(args.out, spec)
             print(args.out)
+        elif args.command == "layout":
+            deck = Presentation(args.source)
+            request = json.loads(args.request.read_text(encoding="utf-8-sig"))
+            report = deck.layout(request)
+            if args.html:
+                if args.html.suffix.lower() != ".html":
+                    raise ValueError("比較レポートは .html を指定してください")
+                args.html.parent.mkdir(parents=True, exist_ok=True)
+                with args.html.open("x", encoding="utf-8") as stream:
+                    stream.write(layout_html(report))
+            if args.out:
+                if not report["edits"]:
+                    raise ValueError("移動する図形がありません")
+                deck.plan(report["edits"]).save_as(args.out)
+            print(json.dumps(report, ensure_ascii=False))
+        elif args.command == "reverse":
+            report = reverse(args.source, args.out, args.renderer)
+            print(
+                json.dumps(
+                    {
+                        "report": str(args.out / "report.json"),
+                        "pages": report["pages"],
+                        "changed_parts": report["changed_parts"],
+                        "renderer": report["preview"]["renderer"],
+                    },
+                    ensure_ascii=False,
+                )
+            )
         elif args.command == "sync":
             print(
                 json.dumps(
@@ -190,12 +363,10 @@ def main():
         elif args.command == "layouts":
             template = load_template(args.source)
             assert template is not None
-            print(json.dumps(template.describe(), ensure_ascii=False, indent=2))
+            report = template.describe(extract_images=args.extract_images)
+            print(json.dumps(report, ensure_ascii=False, indent=2))
         elif args.command == "prefs":
             print(json.dumps(preferences_command(args), ensure_ascii=False, indent=2))
-        elif args.command == "copy":
-            print(copy_shape(args.source, args.slide, args.id))
-            print("貼り付け後にコピー元の作業用ウィンドウを閉じてください。")
         elif args.command in ("preview", "review"):
             if args.command == "review":
                 report = review(
@@ -213,7 +384,7 @@ def main():
                 return 3
         else:
             spec = json.loads(args.source.read_text(encoding="utf-8-sig"))
-            if args.profile is not None:
+            if args.profile is not None and not is_reverse(spec):
                 spec = prefs.apply_settings(spec, prefs.read_profile(args.profile))
             if args.command == "validate":
                 validate(

@@ -8,15 +8,16 @@ py -3 scripts\windows_check.py --suite
 
 ## 統合診断の見方
 
-1. 架空の作例だけを使い、毎回 `outputs/suite-固有名/` を新規作成します。クリップボードは変更しません。1件の失敗後も次の作例に進みます。
-2. 最後に表示された `report.html` をブラウザーで開きます。全8件が PASS なら自動検査は合格です。FAIL がある場合の終了値は1です。
+1. 架空の作例だけを使い、毎回 `outputs/suite-固有名/` を新規作成します。1件の失敗後も次の作例に進みます。
+2. 最後に表示された `report.html` をブラウザーで開きます。全9件が PASS なら自動検査は合格です。FAIL がある場合の終了値は1です。
 3. プレビューで文字切れ、重なり、矢印の位置、グラフの軸を確認します。手動確認は自動集計に含めません。修復ダイアログが出た場合も別途記録します。
 4. 問題があれば `check.log` の作例名と段階を確認します。`report.json` に環境、構造、警告、例外を記録します。連携先に渡す前にパス・エラー文を確認してください。
-5. クリップボードについては §2.2 を別に実施します。実行制限を解除する必要はありません。PowerShell が使えない場合は作例の before.pptx を直接開いて確認してください。
+5. 実行制限を解除する必要はありません。PowerShell が使えない場合は作例の before.pptx を直接開いて確認してください。
 
 | 作例 | 検査する内容 |
 |---|---|
 | flow | 入れ子グループ、6本の独立線と非接着状態 |
+| charts | 全35種類。charts/before.pptx と charts/charts.json を生成。保存後に各グラフの種類と値を確認し、「データの編集」で数値を変えて反映を確認 |
 | research / combo | 標準グラフ・表、内部 XLSX の数、ブック部品と ZIP の整合性 |
 | template | 架空テンプレートの原本保護と追加後の3ページ |
 | tower | SVGから変換した塔の自由図形、標準図形、グループ、配管 |
@@ -32,7 +33,7 @@ py -3 scripts\windows_check.py --suite
 | preview | saved.pptx の描画結果、各PNGのヘッダー、チャンクの長さ・CRC、終端、サイズ。目標幅1600px、高さ900±1px |
 | move-reopen | [接着試験](connectors.md) の connections-固有名/check.log と after.png。実機での移動、接続、保存後の再検査 |
 
-`py -3 scripts\windows_check.py --portable` は LibreOffice と pdftoppm による代替検査です。before.pptx を描画し、PowerPointでの保存・比較は実行しません。powerpoint-move は SKIP で、正常時は7件 PASS です。
+`py -3 scripts\windows_check.py --portable` は LibreOffice と pdftoppm による代替検査です。before.pptx を描画し、PowerPointでの保存・比較は実行しません。powerpoint-move は SKIP で、正常時は8件 PASS です。charts の PASS はファイル構造と画像出力の確認です。ChartEx の5種類と等高線・曲面は PowerPoint で表示を確認してください。
 
 ## 1. 対象環境と作業場所
 
@@ -60,22 +61,12 @@ py -3 scripts\windows_check.py
 | sample.pptx | 手動で開いて修復警告がない。タイトル「試料調製の流れ」と混合・加熱・冷却の3工程を表示 |
 | preview/slide_01.png | 1600×900。左から中央へ下がり右へ上がる経路。矢印は2本とも右向き。ラベルと条件が切れない |
 
-### 2.2 クリップボードを確認
+### 2.2 保存した資料を確認
 
-**次のコマンドはクリップボードをサンプル図形で置き換える。** 以前の内容が必要なら先に保存する。
-
-```powershell
-py -3 scripts\windows_check.py --copy
-```
-
-1. ログの copy exit=0 を確認する。別の内容をコピーせず、コピー元の作業用ウィンドウを開いたままにする。
-2. 空白の貼り付け先スライドを選び、文字カーソルを外した状態で Ctrl+V。画像として貼り付ける操作は選ばない。
-3. 図解全体が1グループで選択されることを確認。貼り付け後にコピー元だけを閉じる。未保存の別資料を閉じない。
-4. 貼り付け先を `outputs/pasted.pptx` として別名保存。閉じて再度開き、下記の試験を行う。再試行時は別のファイル名にする。
-5. 空白スライドに1回だけ貼った状態で、次のコマンドを実行する。PowerPointを起動せずZIP内のXMLだけを調べる。
+診断先の `sample.pptx` を PowerPoint で開き、`outputs/edited.pptx` に別名保存します。再試行時は新しい名前を使います。次のコマンドで保存後の図形数を確認します。
 
 ```powershell
-py -3 scripts\windows_check.py --inspect outputs\pasted.pptx
+py -3 scripts\windows_check.py --inspect outputs\edited.pptx
 ```
 
 生成直後の基準値は `groups=6, shapes=9, lines=6, pictures=0, identities=21, flow_ids=1`。タイトル枠などがあると数が増える。値が違えば、該当する編集操作も検査する。数だけでは合否を決めない。
@@ -88,7 +79,7 @@ py -3 scripts\windows_check.py --inspect outputs\pasted.pptx
 | W2 | 図全体を移動し、拡大縮小後に元に戻す | 子要素が二重移動せず、位置関係を保持。選択ウィンドウで「加熱工程」単位でも移動できる |
 | W3 | 「加熱」の文を長くしてから戻す | 高さ29mm、20ptが不変。文字のはみ出しと図形の自動拡大を区別する |
 | W4 | 「混合から加熱」の縦線だけを移動し、終端の矢印を逆にする | 3区間が個別編集できる。線の書式で始点・終点を変更できる。隣の線の自動追従は求めない |
-| W5 | 貼り付け後に作業用ウィンドウを閉じ、保存・再起動後にW2〜W4を再実施 | 画像1枚に変わらず再編集可能。作業中の他の資料は保存・終了されない |
+| W5 | 別名保存して再度開き、W2〜W4を再実施 | 画像1枚に変わらず再編集可能。作業中の他の資料は保存・終了されない |
 | W6 | 1つ改名して保存し、inspectで比較。さらに複製した別版も比較 | IDがなくなった場合は追跡機能の課題として記録。重複した場合は自動で対象を決めない。W1〜W5の合否と分ける |
 
 ## 3. CLIと保存の契約
@@ -98,7 +89,6 @@ py -3 scripts\windows_check.py --inspect outputs\pasted.pptx
 ```powershell
 $env:PYTHONPATH = (Resolve-Path .\src).Path
 py -3 -m pptx_forge review examples\flow.json -o outputs\trial --renderer powerpoint
-py -3 -m pptx_forge copy outputs\trial\history\v001\output.pptx --slide 1 --id flow
 ```
 
 2行目の出力の deck が対象。3行目の v001 は初回の例。修正後は実際に確認した版を指定する。診断スクリプトによる再生成は不要。
@@ -108,8 +98,7 @@ py -3 -m pptx_forge copy outputs\trial\history\v001\output.pptx --slide 1 --id f
 | validate / build | JSONの構造・図形ID・寸法などを検査。build の -o は未使用の .pptx。既存資料を変更しない |
 | preview | 入力は生成済みPPTX、-o は存在しないフォルダ。全スライドのPNGを出力。既存プレビューを混ぜない |
 | review | 入力はJSON、-o はプロジェクト。history/v001 等の未使用版に spec.json、output.pptx、metadata.json、描画成功時に preview/ を保存。履歴の自動削除なし |
-| copy | 入力は生成済みPPTX。--slide は1始まり、既定1。--id は必須。最上位の図形またはグループ1つのみ。サンプルの flow は有効、内部の mix は対象外 |
-| 終了値 | 0は工程成功、2は引数・入力・出力・強制描画・コピー等の失敗、3はautoで描画不可。reviewが3ならJSON検証済みのPPTXは残る。preview単体では入力JSONは検査しない |
+| 終了値 | 0は工程成功、2は引数・入力・出力・強制描画等の失敗、3はautoで描画不可。reviewが3ならJSON検証済みのPPTXは残る。preview単体では入力JSONは検査しない |
 
 描画は `--renderer auto` が既定。PowerPoint → LibreOffice＋pdftoppm → 未描画の順。明示指定した powerpoint / libreoffice では切り替えない。CLIはPNG数と各画像のチャンク構造・CRCを検査する。AIの視覚評価は行わない。
 
@@ -122,11 +111,9 @@ Skillは [skills/pptx-forge](../skills/pptx-forge/SKILL.md) フォルダ単位�
 | スクリプト実行拒否 / connect | [PowerShell](../src/pptx_forge/powerpoint.ps1) | 会社のポリシー、デスクトップ版の有無、起動状態を確認。制限を解除せず、承認済み環境で実行。手動でsample.pptxを開いて生成とCOMを切り分ける |
 | open / 修復表示 | [package.py](../src/pptx_forge/package.py) | 直接開いた場合にも再現するか、修復ログにある部品名を記録。原本を修復保存しない |
 | export-slide-N / 文字切れ | [office.py](../src/pptx_forge/office.py)・[drawing.py](../src/pptx_forge/drawing.py) | ページ、フォント、PNG寸法、余白、折返し、図形の高さを比較。代替描画だけで解決済みにしない |
-| locate / IDを特定できない | office.py の resolve_shape、PowerShell の Shapes.Item | 未編集の生成ファイルで再試験。論理ID、スライド順、数値IDを確認。名前一致だけで誤選択しない |
-| copy / 貼れない・画像になる | powerpoint.ps1 の Copy、W5 | 成功応答はCOM呼び出し完了まで。貼り付け先の選択、コピー元が存続しているか、手動コピーとの違いを記録 |
 | 位置ずれ・矢印反転 | drawing.py の transform / route | グループの off/ext と chOff/chExt、区間の flipH/flipV と矢印端を比較。最低限のJSONをテストに追加 |
 
-PowerShellは引数で絶対パスを受け取り、[Presentations.Open](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.presentations.open) で読み取り専用の無題コピーを開く。描画は非表示で [Slide.Export](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.slide.export) を実行。コピーは表示して [Shape.Copy](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.shape.copy) を呼ぶ。既存資料への貼り付け・保存・アプリ全体の終了は行わない。
+PowerShellは引数で絶対パスを受け取り、[Presentations.Open](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.presentations.open) で読み取り専用の無題コピーを開く。描画は非表示で [Slide.Export](https://learn.microsoft.com/en-us/office/vba/api/powerpoint.slide.export) を実行。処理後は作業用資料だけを閉じる。
 
 外部コマンドの制限は1回90秒。強制終了時は作業用ウィンドウが残る可能性がある。動作確認は信頼できる生成物で行い、無関係な資料を一括終了しない。
 

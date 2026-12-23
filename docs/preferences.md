@@ -40,7 +40,7 @@ py -3 -m pptx_forge build examples\audience.json --profile 社内報告 -o outpu
 | 4 | [指定テンプレートのテーマ](templates.md)とCLIの組み込み既定値 |
 
 - 提出先は最初の提案で一覧に登録される。未承認の値は適用しない。未登録名を指定した生成は誤字による取り違えを避けるため停止する。
-- validate、build、review は同じルールを使う。`--no-profile` は保存設定を無視する。PowerPointを描画・コピーするだけの操作は書式を変更しない。
+- validate、build、review は同じルールを使う。`--no-profile` は保存設定を無視する。PowerPointを描画するだけの操作は書式を変更しない。
 - 差分JSONで値を null にして承認すると、その提出先での上書きを解除する。共通設定に戻す場合も承認が必要。配列は項目ごと入れ替える。
 - 提案後に同一項目の共通設定や提出先設定が変わると、その候補の承認を拒否する。古い候補は却下して最新の値から再提案する。
 - Python APIはファイルを暗黙に参照しない。必要な場合は `preferences.apply_settings(spec, preferences.read_profile("社内報告"))` の結果をbuildに渡す。
@@ -51,6 +51,7 @@ py -3 -m pptx_forge build examples\audience.json --profile 社内報告 -o outpu
 
 | キー | 指定できる値 |
 |---|---|
+| gantt.symbols | `{"milestone":"star","deadline":"triangle"}` などの[ガント記号](spec.md#ガントチャート)。設計 JSON の symbols で指定した種類と個別の symbol が優先 |
 | aspect | 16:9 または 4:3。座標の自動変換なし。はみ出しは検証エラー |
 | title / statement / heading / body / caption / note | 接頭辞に .font、.font_pt、.color、.bold、.align、.fill、.stroke、.line_pt。例は heading.font_pt。既定サイズは順に24、20、18、16、16、12pt |
 | chart / table | 共通で .font と .font_pt。chart はさらに .colors、.gridlines、.legend。table は .header_fill、.align |

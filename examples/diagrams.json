@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "slides": [
+    {"objects": [
+      {"type":"textbox","id":"title","box":[15,9,308,18],"text":"試作品の製作方法を比較する","font_pt":27,"bold":true,"align":"left"},
+      {"type":"comparison","id":"options","box":[17,40,304,125],
+       "columns":["比較項目","社内で製作","外部に委託","社内と外部で分担"],
+       "rows":[["着手条件","設備を確保","見積もりを承認","分担範囲を決定"],["設計変更","現場で即時反映","再見積もりが必要","変更箇所ごとに調整"],["品質確認","社内で検査","受入時に検査","共通の基準で検査"],["適した用途","初期の試作","特殊な加工","量産前の検証"]]}
+    ]},
+    {"objects": [
+      {"type":"textbox","id":"title","box":[15,9,308,18],"text":"試作から量産判定までのロードマップ","font_pt":27,"bold":true,"align":"left"},
+      {"type":"roadmap","id":"launch","box":[16,38,306,117],"items":[
+        {"period":"4〜5月","title":"要件定義","detail":"利用条件を整理し\n仕様書を確定"},
+        {"period":"6〜7月","title":"試作設計","detail":"図面を作成し\n部材を手配"},
+        {"period":"8〜9月","title":"試作・評価","detail":"耐久性を検証し\n設計を修正"},
+        {"period":"10月","title":"量産判定","detail":"品質と原価を確認し\n生産可否を決定"}
+      ]}
+    ]},
+    {"objects": [
+      {"type":"textbox","id":"title","box":[15,9,308,18],"text":"新製品の開発体制","font_pt":27,"bold":true,"align":"left"},
+      {"type":"hierarchy","id":"team","box":[15,37,308,128],"root":{"title":"開発責任者","children":[
+        {"title":"設計","children":[{"title":"機構設計"},{"title":"電気設計"},{"title":"制御設計"}]},
+        {"title":"生産技術","children":[{"title":"工程設計"},{"title":"設備調整"}]},
+        {"title":"品質保証","children":[{"title":"出荷検査"}]}
+      ]}}
+    ]},
+    {"objects": [
+      {"type":"textbox","id":"title","box":[15,9,308,18],"text":"耐久試験の結果を次の設計に反映する","font_pt":27,"bold":true,"align":"left"},
+      {"type":"cycle","id":"feedback","box":[38,35,262,138],"center":"品質改善","items":["試験条件を設定","試作品を評価","故障原因を分析","設計を修正"]}
+    ]}
+  ]
+}

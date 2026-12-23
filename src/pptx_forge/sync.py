@@ -6,8 +6,10 @@ from hashlib import sha256
 from xml.dom import minidom
 from xml.parsers.expat import ExpatError
 
+from .chart_edit import read_chart, text_content
+from .data import column
 from .drawing import TRACKING, require
-from .package import A, P
+from .package import CX, A, C, P
 from .template import Template
 
 EMU = 36000
@@ -87,6 +89,29 @@ def signature(node):
     )
 
 
+def body_text(body):
+    return "\n".join(
+        "".join(
+            "\n"
+            if n.localName == "br"
+            else "".join(text_content(txt) for txt in children(n, A, "t"))
+            for n in elements(p)
+        )
+        for p in children(body, A, "p")
+    )
+
+
+def table_cells(node):
+    tables = node.getElementsByTagNameNS(A, "tbl")
+    if len(tables) != 1:
+        return {}
+    return {
+        column(j) + str(i): cell
+        for i, row in enumerate(children(tables[0], A, "tr"), 1)
+        for j, cell in enumerate(children(row, A, "tc"), 1)
+    }
+
+
 def describe(node, meta, axes):
     kind = node.localName
     tags = meta.getElementsByTagNameNS(TRACKING, "identity")
@@ -125,20 +150,7 @@ def describe(node, meta, axes):
         record["orientation"] = [attr(xf, k) or "0" for k in ("rot", "flipH", "flipV")]
     body = child(node, P, "txBody")
     if body:
-        record["text"] = "\n".join(
-            "".join(
-                "\n"
-                if n.localName == "br"
-                else "".join(
-                    t.data
-                    for txt in children(n, A, "t")
-                    for t in txt.childNodes
-                    if t.nodeType in (t.TEXT_NODE, t.CDATA_SECTION_NODE)
-                )
-                for n in elements(p)
-            )
-            for p in children(body, A, "p")
-        )
+        record["text"] = body_text(body)
         record["font_pt"] = [
             int(r.getAttribute("sz")) / 100 if r.hasAttribute("sz") else None
             for r in body.getElementsByTagNameNS(A, "rPr")
@@ -212,6 +224,20 @@ def inventory(deck) -> dict:
     pages = []
     for sid, path in zip(deck.ids, deck.slide_paths):
         slide = Slide(deck.parts[path])
+        for obj, node, _ in slide.items:
+            if obj["type"] != "graphicFrame":
+                continue
+            cells = table_cells(node)
+            if cells:
+                obj["table_cells"] = {
+                    address: body_text(child(cell, A, "txBody"))
+                    for address, cell in cells.items()
+                }
+            if any(node.getElementsByTagNameNS(ns, "chart") for ns in (C, CX)):
+                try:
+                    obj["chart_cells"] = read_chart(deck.parts, path, node).values
+                except ValueError as exc:
+                    slide.warnings.append(f"{obj['name']}: グラフは保持のみ ({exc})")
         pages.append(
             {
                 "slide_id": sid,

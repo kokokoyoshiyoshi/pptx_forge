@@ -8,7 +8,9 @@ P = "http://schemas.openxmlformats.org/presentationml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 OPC = "http://schemas.openxmlformats.org/package/2006/"
 C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
-NS = {"c": C, "a": A, "p": P, "r": R}
+CX = "http://schemas.microsoft.com/office/drawing/2014/chartex"
+CX_REL = "http://schemas.microsoft.com/office/2014/relationships/chartEx"
+NS = {"cx": CX, "c": C, "a": A, "p": P, "r": R}
 for prefix, uri in NS.items():
     ET.register_namespace(prefix, uri)
 
@@ -114,7 +116,11 @@ def write_package(stream, size, slides, template=None):
         root = ET.Element("Relationships", xmlns=OPC + "relationships")
         for i, (kind, target) in enumerate(entries, 1):
             ET.SubElement(
-                root, "Relationship", Id=f"rId{i}", Type=R + "/" + kind, Target=target
+                root,
+                "Relationship",
+                Id=f"rId{i}",
+                Type=CX_REL if kind == "chartEx" else R + "/" + kind,
+                Target=target,
             )
         xml(path + ".rels", root)
 
@@ -135,7 +141,7 @@ def write_package(stream, size, slides, template=None):
         references = [("slideLayout", layout)]
         for j, (kind, content, payload) in enumerate(assets, 1):
             key = f"{i}_{j}"
-            if kind == "chart":
+            if kind in ("chart", "chartEx"):
                 while any(
                     name in reserved
                     for name in (
@@ -150,7 +156,9 @@ def write_package(stream, size, slides, template=None):
                 xml("ppt/" + target, content)
                 override(
                     target,
-                    "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
+                    "application/vnd.ms-office.chartex+xml"
+                    if kind == "chartEx"
+                    else "application/vnd.openxmlformats-officedocument.drawingml.chart+xml",
                 )
                 override(
                     book,
