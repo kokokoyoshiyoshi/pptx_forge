@@ -10,10 +10,12 @@ from . import Presentation, build, load_template, validate
 from . import preferences as prefs
 from .data import select
 from .gantt import SYMBOLS
+from .hygiene import hygiene_commands, run_hygiene_command
 from .layout import layout_html
 from .learning import infer
 from .mermaid import convert_gantt
 from .office import preview
+from .outline import profile_data, validate_outline
 from .patch import patch
 from .preflight import inspect_deck, viewer
 from .reverse import is_reverse, reverse, snapshot_parts
@@ -32,6 +34,15 @@ def snapshot(spec, base, revision):
         if obj["type"] == "group":
             for child in obj["children"]:
                 visit(child)
+        elif (
+            obj["type"] == "chart"
+            and obj.get("kind") == "scatter"
+            and isinstance(obj.get("series"), list)
+        ):
+            for item in obj["series"]:
+                item["rows"] = select(item, base, skip_empty_rows=True)
+                for field in ("source", "sheet", "columns"):
+                    item.pop(field, None)
         elif obj["type"] in ("chart", "table"):
             obj["rows"] = select(obj, base)
             for field in ("source", "sheet", "columns"):
@@ -48,7 +59,15 @@ def snapshot(spec, base, revision):
             visit(obj)
 
 
-def review(spec_path, project, renderer, profile=None, template=None, layout=None):
+def review(
+    spec_path,
+    project,
+    renderer,
+    profile=None,
+    template=None,
+    layout=None,
+    master_only: bool = False,
+):
     """Preserve each attempt, including a partially failed render."""
     raw = spec_path.read_bytes()
     spec = json.loads(raw.decode("utf-8-sig"))
@@ -58,7 +77,13 @@ def review(spec_path, project, renderer, profile=None, template=None, layout=Non
     if settings:
         spec = prefs.apply_settings(spec, settings)
     base = load_template(template)
-    validate(spec, base_dir=spec_path.parent, template=base, layout=layout)
+    validate(
+        spec,
+        base_dir=spec_path.parent,
+        template=base,
+        layout=layout,
+        master_only=master_only,
+    )
     history = project / "history"
     history.mkdir(parents=True, exist_ok=True)
     versions = [int(p.name[1:]) for p in history.glob("v*") if p.name[1:].isdecimal()]
@@ -69,7 +94,12 @@ def review(spec_path, project, renderer, profile=None, template=None, layout=Non
         raw = json.dumps(spec, ensure_ascii=False, indent=2).encode("utf-8")
     (revision / "spec.json").write_bytes(raw)
     deck = build(
-        spec, revision / "output.pptx", base_dir=revision, template=base, layout=layout
+        spec,
+        revision / "output.pptx",
+        base_dir=revision,
+        template=base,
+        layout=layout,
+        master_only=master_only,
     )
     report = {
         "deck": str(deck),
@@ -83,7 +113,8 @@ def review(spec_path, project, renderer, profile=None, template=None, layout=Non
         report["template"] = {
             "file": base.path.name,
             "sha256": base.digest,
-            "existing_slides": len(base.ids),
+            "existing_slides": 0 if master_only else len(base.ids),
+            "master_only": master_only,
             "layout_indices": [
                 base.choose(page.get("layout", layout)).index for page in spec["slides"]
             ],
@@ -166,6 +197,7 @@ def main():
         help="内容間の最小余白（mm、既定は無効）",
     )
     check.add_argument("--min-font", type=float, default=12)
+    hygiene_commands(commands)
     arrange = commands.add_parser("layout")
     arrange.add_argument("source", type=Path)
     arrange.add_argument("--request", type=Path, required=True)
@@ -217,12 +249,24 @@ def main():
         metavar="DIR",
         help="マスターの埋め込み画像を新規ディレクトリに展開",
     )
+    outline_cmd = commands.add_parser("outline", help="構成案JSON（outline.json）を検証")
+    outline_cmd.add_argument("source", type=Path)
+    profile_cmd = commands.add_parser(
+        "profile-data", help="外部データの事前プロファイルを出力"
+    )
+    profile_cmd.add_argument("source", type=Path)
+    profile_cmd.add_argument("--sheet", help="XLSX の対象シート名")
     for name in ("build", "validate", "preview", "review"):
         cmd = commands.add_parser(name)
         cmd.add_argument("source", type=Path)
         if name in ("build", "review", "validate"):
             cmd.add_argument("--template", type=Path)
             cmd.add_argument("--layout", type=lambda s: int(s) if s.isdecimal() else s)
+            cmd.add_argument(
+                "--master-only",
+                action="store_true",
+                help="テンプレートのマスター・レイアウトのみ継承し、既存スライドを含めない",
+            )
             group = cmd.add_mutually_exclusive_group()
             group.add_argument("--profile", default="default")
             group.add_argument(
@@ -282,6 +326,8 @@ def main():
                     ensure_ascii=False,
                 )
             )
+        elif args.command == "hygiene":
+            print(json.dumps(run_hygiene_command(args), ensure_ascii=False, indent=2))
         elif args.command == "import-gantt":
             symbols = {
                 k: getattr(args, k)
@@ -367,6 +413,20 @@ def main():
             print(json.dumps(report, ensure_ascii=False, indent=2))
         elif args.command == "prefs":
             print(json.dumps(preferences_command(args), ensure_ascii=False, indent=2))
+        elif args.command == "outline":
+            report = validate_outline(
+                json.loads(args.source.read_text(encoding="utf-8-sig"))
+            )
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0 if report["ok"] else 1
+        elif args.command == "profile-data":
+            print(
+                json.dumps(
+                    profile_data(args.source, args.sheet),
+                    ensure_ascii=False,
+                    indent=2,
+                )
+            )
         elif args.command in ("preview", "review"):
             if args.command == "review":
                 report = review(
@@ -376,6 +436,7 @@ def main():
                     args.profile,
                     args.template,
                     args.layout,
+                    master_only=args.master_only,
                 )
             else:
                 report = preview(args.source, args.out, args.renderer)
@@ -392,6 +453,7 @@ def main():
                     base_dir=args.source.parent,
                     template=args.template,
                     layout=args.layout,
+                    master_only=args.master_only,
                 )
                 print("OK")
             else:
@@ -402,6 +464,7 @@ def main():
                         base_dir=args.source.parent,
                         template=args.template,
                         layout=args.layout,
+                        master_only=args.master_only,
                     )
                 )
     except (ValueError, OSError, RecursionError, sqlite3.Error) as exc:

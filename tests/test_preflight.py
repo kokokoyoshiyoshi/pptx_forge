@@ -258,3 +258,221 @@ def test_transparent_overlap_needs_visual_review(tmp_path):
     page = inspect_deck(build(spec, tmp_path / "text.pptx"))["pages"][0]
     assert not page["issues"]
     assert page["visual_review"][0]["code"] == "overlap"
+
+
+def test_color_vision_adjacent_and_chart_series(tmp_path):
+    from pptx_forge.preflight import color_vision_delta_e
+
+    rg = color_vision_delta_e("#D62728", "#2CA02C")
+    assert rg["normal"] > 50 and rg["deuteranopia"] < 12.0
+    bp = color_vision_delta_e("#15599C", "#775799")
+    assert bp["normal"] > 15 and bp["protanopia"] < 12.0 and bp["deuteranopia"] < 12.0
+
+    # Adjacent red/green boxes and blue/purple boxes trigger CUD in visual_review only.
+    spec = {
+        "version": 1,
+        "slides": [
+            {
+                "objects": [
+                    {
+                        "id": "red",
+                        "type": "rect",
+                        "fill": "D62728",
+                        "box": [10, 10, 40, 25],
+                    },
+                    {
+                        "id": "green",
+                        "type": "rect",
+                        "fill": "2CA02C",
+                        "box": [55, 10, 40, 25],
+                    },
+                    {
+                        "id": "blue",
+                        "type": "rect",
+                        "fill": "15599C",
+                        "box": [10, 60, 40, 25],
+                    },
+                    {
+                        "id": "purple",
+                        "type": "rect",
+                        "fill": "775799",
+                        "box": [55, 60, 40, 25],
+                    },
+                    {
+                        "id": "chart_rg",
+                        "type": "chart",
+                        "kind": "column",
+                        "box": [140, 10, 150, 100],
+                        "colors": ["D62728", "2CA02C"],
+                        "rows": [["項目", "A", "B"], ["X", 10, 20], ["Y", 15, 25]],
+                    },
+                ]
+            }
+        ],
+    }
+    page = inspect_deck(build(spec, tmp_path / "cud.pptx"))["pages"][0]
+    assert page["issues"] == []
+    cud = [item for item in page["visual_review"] if item["code"] == "color_vision"]
+    assert any(
+        item["source"] == "adjacent_shapes"
+        and item["ids"] == ["red", "green"]
+        and "D" in item["deficiencies"]
+        for item in cud
+    )
+    assert any(
+        item["source"] == "adjacent_shapes"
+        and item["ids"] == ["blue", "purple"]
+        and "P" in item["deficiencies"]
+        and "D" in item["deficiencies"]
+        for item in cud
+    )
+    assert any(
+        item["source"] == "chart_series"
+        and item["ids"] == ["chart_rg"]
+        and "D" in item["deficiencies"]
+        for item in cud
+    )
+
+    # Accessible Okabe-Ito pair does not trigger CUD warning.
+    safe_spec = {
+        "version": 1,
+        "slides": [
+            {
+                "objects": [
+                    {
+                        "id": "ok_blue",
+                        "type": "rect",
+                        "fill": "0072B2",
+                        "box": [10, 10, 40, 25],
+                    },
+                    {
+                        "id": "ok_orange",
+                        "type": "rect",
+                        "fill": "E69F00",
+                        "box": [55, 10, 40, 25],
+                    },
+                ]
+            }
+        ],
+    }
+    safe_page = inspect_deck(build(safe_spec, tmp_path / "safe_cud.pptx"))["pages"][0]
+    assert safe_page["issues"] == []
+    assert not any(i["code"] == "color_vision" for i in safe_page["visual_review"])
+
+
+def test_thin_line_warning_in_visual_review(tmp_path):
+    spec = {
+        "version": 1,
+        "slides": [
+            {
+                "objects": [
+                    {
+                        "id": "thin_box",
+                        "type": "rect",
+                        "line_pt": 0.5,
+                        "box": [10, 10, 50, 20],
+                    },
+                    {
+                        "id": "thin_route",
+                        "type": "route",
+                        "line_pt": 0.25,
+                        "points": [[10, 50], [100, 50]],
+                    },
+                    {
+                        "id": "ok_box",
+                        "type": "rect",
+                        "line_pt": 1.5,
+                        "box": [80, 10, 50, 20],
+                    },
+                    {
+                        "id": "plain_text",
+                        "type": "textbox",
+                        "text": "枠なし",
+                        "line_pt": 0.25,
+                        "box": [150, 10, 50, 20],
+                    },
+                ]
+            }
+        ],
+    }
+    path = build(spec, tmp_path / "lines.pptx")
+    page = inspect_deck(path)["pages"][0]
+    assert page["issues"] == []
+    thin = [item for item in page["visual_review"] if item["code"] == "thin_line"]
+    assert [item["ids"] for item in thin] == [["thin_box"], ["thin_route"]]
+    assert [item["line_pt"] for item in thin] == [0.5, 0.25]
+    # Disabling with min_line_pt=0 suppresses thin_line.
+    disabled = inspect_deck(path, min_line_pt=0)["pages"][0]
+    assert not any(item["code"] == "thin_line" for item in disabled["visual_review"])
+
+
+def test_missing_alt_text_in_visual_review(tmp_path):
+    import base64
+
+    raw = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+    )
+    (tmp_path / "pic.png").write_bytes(raw)
+    spec = {
+        "version": 1,
+        "slides": [
+            {
+                "objects": [
+                    {
+                        "id": "img1",
+                        "type": "image",
+                        "source": "pic.png",
+                        "box": [10, 10, 40, 30],
+                    },
+                    {
+                        "id": "tbl1",
+                        "type": "table",
+                        "box": [60, 10, 80, 30],
+                        "rows": [["項目", "値"], ["A", "10"]],
+                    },
+                    {
+                        "id": "cht1",
+                        "type": "chart",
+                        "kind": "column",
+                        "box": [150, 10, 120, 70],
+                        "rows": [["項目", "値"], ["A", 10], ["B", 20]],
+                    },
+                ]
+            }
+        ],
+    }
+    path = build(spec, tmp_path / "alt.pptx", base_dir=tmp_path)
+    page = inspect_deck(path)["pages"][0]
+    assert page["issues"] == []
+    alt_items = [item for item in page["visual_review"] if item["code"] == "alt_text"]
+    assert [item["ids"] for item in alt_items] == [["img1"], ["tbl1"], ["cht1"]]
+
+    # Adding descr / title / decorative attribute resolves each alt_text warning.
+    labeled = tmp_path / "alt_labeled.pptx"
+    with ZipFile(path) as src, ZipFile(labeled, "w") as out:
+        for name in src.namelist():
+            data = src.read(name)
+            if name == "ppt/slides/slide1.xml":
+                data = data.replace(
+                    b'name="img1"',
+                    'name="img1" descr="装置の模式図"'.encode(),
+                    1,
+                )
+                data = data.replace(
+                    b'name="tbl1"',
+                    'name="tbl1" title="比較表"'.encode(),
+                    1,
+                )
+                data = data.replace(
+                    b'name="cht1"><a:extLst>',
+                    b'name="cht1"><a:extLst><a:ext uri="{C183D7F6-B498-43B3-948B-1728B52AA6E4}">'
+                    b'<adec:decorative xmlns:adec="http://schemas.microsoft.com/office/drawing/2017/decorative" val="1"/>'
+                    b"</a:ext>",
+                    1,
+                )
+            out.writestr(name, data)
+    labeled_page = inspect_deck(labeled)["pages"][0]
+    assert labeled_page["issues"] == []
+    assert not any(
+        item["code"] == "alt_text" for item in labeled_page["visual_review"]
+    )

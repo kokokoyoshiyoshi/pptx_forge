@@ -23,7 +23,8 @@
 | version | `1` を指定 |
 | aspect | 既定は `16:9`。縦横比 `4:3` も使用可能。テンプレート使用時は原本の寸法を使用 |
 | unit | 既定は `mm`。`in`、`pt` にも対応。フォントサイズと線幅は常に pt |
-| slides | ページ順の配列。各ページの `objects` は背面から前面へ配置 |
+| slides | ページ順の配列。各ページの `objects` は背面から前面へ配置。各スライドに任意の `notes`、`footer`、`slide_number` を指定可能 |
+| footer / slide_number | 資料直下（全スライド既定）または各スライド直下で指定。スライド側の `footer: ""`・`slide_number: false` で個別に非表示化可能 |
 | box | 左端、上端、幅、高さの順。入れ子の子要素もスライド左上が原点。右と下が正方向 |
 
 ## 図形の種類
@@ -66,8 +67,66 @@
 
 - `font` の既定値は Meiryo UI です。`font_pt` でサイズを直接指定できます。
 - `role` の既定サイズは title が 24、statement が 20、heading が 18、body と caption が 16、note が 12 pt です。
-- `bold` は真偽値、`align` は left、center、right から選びます。文字は折り返し、図形の高さとフォントサイズを固定します。
+- `bold` は真偽値、`align` は left、center、right、`valign` は top、middle（既定）、bottom から選びます。文字は折り返し、図形の高さとフォントサイズを固定します（`a:noAutofit`）。
 - 文字色は `color`、塗りは `fill`、線色は `stroke` です。6 桁の RGB や `theme:accent1` などのテーマ色を使います。塗りや線を消すには `none` を指定します。
+
+### リッチテキスト・箇条書き・リンク（`paragraphs`）
+
+単純な文字列は従来どおり `text` で指定します。段落ごとの箇条書き・階層や、文中の部分強調・上下付き・リンクを使う場合は、`text` の代わりに `paragraphs` 配列を指定します（`text` と `paragraphs` は併用不可）。
+
+| 層 | 主な項目 |
+|---|---|
+| 段落（`paragraphs[]`） | `text` / `runs` / `chem` / `math`（排他）、`align`（`left`/`center`/`right`）、`bullet`（`true`/`false`/1文字記号/`"number"`/`{"type":"arabicPeriod","start":1}`）、`level`（0〜8 の階層） |
+| ラン（`runs[]`） | `text` / `chem` / `math`（排他・いずれか1つ必須）、`bold`、`italic`、`color`、`font_pt`、`font`、`script`（`"super"` / `"sub"` / `"normal"`、`text` ランのみ）、`link`（`text` / `chem` ランのみ） |
+
+- `link` は外部 URL（`http://` または `https://`、`TargetMode="External"`）またはスライド番号への内部リンク（`{"slide": N}` または `"slide:N"`、`ppaction://hlinksldjump`）を指定できます。内部リンクは生成後の総スライド枚数（テンプレート使用時は既存スライド数を含む）の範囲内であることを検証します。
+
+```json
+{
+  "id": "formula", "type": "textbox", "box": [20, 30, 220, 60],
+  "align": "left", "valign": "top",
+  "paragraphs": [
+    {"runs": [
+      {"text": "反応式: H"}, {"text": "2", "script": "sub"}, {"text": "O / 10"},
+      {"text": "3", "script": "super", "bold": true, "color": "C86337"}
+    ]},
+    {"text": "主要論点", "bullet": true, "level": 0},
+    {"runs": [{"text": "付録データを見る", "link": {"slide": 2}}], "bullet": "▪", "level": 1}
+  ]
+}
+```
+
+### 化学式記法（`chem`）とネイティブ数式 OMML（`math`）
+
+図形・`textbox` 直下、`paragraphs[]` 各段落、`runs[]` 各ランで `chem`（化学式簡易記法）および `math`（PowerPoint ネイティブ Office Math / OMML）を指定できます。図形・段落レベルでは `text` / `paragraphs` / `chem` / `math` は排他です。`runs[]` 内では `{"text": ...}`、`{"chem": ...}`、`{"math": ...}` を同一段落でインライン混在できます。いずれも `a:noAutofit` を維持し、図形の高さと文字サイズは自動変更しません。
+
+| 記法 | 主な対応構文 | 出力形式 |
+|---|---|---|
+| `chem` | 元素・括弧閉じ直後の自動下付き（`H2SO4`, `Ca(OH)2`, `[Fe(CN)6]4-`, `C6H12O6`）、先頭および `+`/`·`/`.`/矢印直後の係数維持（`2H2 + O2 -> 2H2O`, `CuSO4·5H2O`）、イオン・電荷・同位体・単位（`Fe3+`, `SO4^2-`, `Ca^{2+}`, `NH4+`, `e-`, `^{13}C`, `10^{-3} mol·L^{-1}`, `k_B T`, `ΔG^\ddagger`；電荷の `-` は `−`）、矢印・記号（`->`, `<=>`/`<->`, `<-`, `\cdot`, `^\circ`, `\ddagger`）、斜体接頭辞（`cis-`, `trans-`, `o-`, `m-`, `p-`, `n-`, `sec-`, `tert-`） | DrawingML ラン（`a:r` + `baseline` / `i="1"`） |
+| `math` | 分数 `\frac{a}{b}`、根号 `\sqrt{x}` / `\sqrt[n]{x}`、上下付き `a^{b}` / `a_{b}` / `a_{b}^{c}`、伸縮括弧 `\left(...\right)` / `[` / `\{` / `\|`、n 項演算子 `\sum` / `\int` / `\prod`、ギリシャ文字（`\alpha`..`\omega`, `\Alpha`..`\Omega`）、演算子・矢印（`\cdot`, `\times`, `\pm`, `\mp`, `\approx`, `\le`, `\ge`, `\neq`, `\equiv`, `\propto`, `\infty`, `\partial`, `\nabla`, `\to`, `\rightarrow`, `\leftarrow`, `\rightleftharpoons`, `\circ`, `\ddagger`, `\degree`）、立体テキスト・化学式 `\text{...}` / `\mathrm{...}` / `\ce{...}`。既定フォントは `Cambria Math` | `<mc:AlternateContent>`（`a14:m` 内にディスプレイ `m:oMathPara/m:oMath` またはインライン `m:oMath`、`mc:Fallback` にプレーン文字列） |
+
+```json
+{
+  "id": "kinetics", "type": "textbox", "box": [20, 30, 260, 70],
+  "align": "left", "valign": "top",
+  "paragraphs": [
+    {"chem": "2H2 + O2 -> 2H2O"},
+    {"math": "k = \\frac{k_B T}{h} \\exp\\left(-\\frac{\\Delta G^\\ddagger}{RT}\\right)"},
+    {"runs": [
+      {"text": "錯体 "}, {"chem": "trans-Pt(NH3)2Cl2"},
+      {"text": " の平衡式: "}, {"math": "K = \\frac{[\\ce{NH3}]^2}{[\\ce{N2}][\\ce{H2}]^3}"}
+    ]}
+  ]
+}
+```
+
+- **表（`table`）での指定**：`chem_columns` / `math_columns` に 0 始まりの列番号または見出し名の配列を指定すると、見出し行を除いたデータ行へ自動適用されます（同じ列への併用は不可）。個別セルや見出し行への適用は `highlights` / `cell_styles` 内の `"format": "chem" | "math"` を使用します。
+- `italic`（真偽値）は図形・`textbox` 直下および `runs[]`、`highlights` / `cell_styles` でも指定できます。
+
+### 発表者ノート・フッター・スライド番号
+
+- 各スライドに `notes` 文字列を指定すると、`ppt/notesSlides/notesSlide*.xml` として発表者ノートを出力します。改行（`\n`）ごとに段落を分け、通常ビルド・テンプレート併用ビルドの双方で利用できます。
+- `footer` は文字列（または `{"text", "font", "font_pt", "color", "align", "box"}`）、`slide_number` は真偽値（または `{"enabled", "show_total", "prefix", "suffix", "font", "font_pt", "color", "align", "box"}`）で指定します。スライド番号は動的フィールド（`<a:fld type="slidenum">`）として出力します。
 
 ## 編集後の扱い
 

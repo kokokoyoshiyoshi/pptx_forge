@@ -10,11 +10,25 @@ from xml.etree import ElementTree as ET
 
 from .data import column
 from .drawing import require
-from .package import CX, A, C, P, R
+from .package import CX, CX_REL, A, C, P, R
 from .sync import EMU, Slide, attr, body_text, child, children
 from .template import Template, _relationships, _rels_path
 
 PT = 25.4 / 72
+EMU_PER_PT = 12700
+
+# Machado, Oliveira & Fernandes (2009) linear-sRGB dichromacy matrices (severity 1.0).
+_PROT_MATRIX = (
+    (0.152286, 1.052583, -0.204868),
+    (0.114503, 0.786281, 0.099216),
+    (-0.003882, -0.048116, 1.051998),
+)
+_DEUT_MATRIX = (
+    (0.367322, 0.860646, -0.227968),
+    (0.280085, 0.672501, 0.047413),
+    (-0.011820, 0.042940, 0.968881),
+)
+_CUD_ADJACENT_GAP_MM = 40.0
 
 
 def _color(node, theme, default="none"):
@@ -32,6 +46,232 @@ def _luma(rgb):
         w * (v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4)
         for w, v in zip((0.2126, 0.7152, 0.0722), channels)
     )
+
+
+def _hex_to_linear(rgb: str) -> tuple[float, float, float]:
+    value = rgb.lstrip("#")
+    channels = [int(value[i : i + 2], 16) / 255.0 for i in (0, 2, 4)]
+    lin = [
+        v / 12.92 if v <= 0.04045 else ((v + 0.055) / 1.055) ** 2.4
+        for v in channels
+    ]
+    return lin[0], lin[1], lin[2]
+
+
+def _simulate_linear(
+    lin: tuple[float, float, float], matrix: tuple[tuple[float, float, float], ...]
+) -> tuple[float, float, float]:
+    out = [
+        min(1.0, max(0.0, row[0] * lin[0] + row[1] * lin[1] + row[2] * lin[2]))
+        for row in matrix
+    ]
+    return out[0], out[1], out[2]
+
+
+def _linear_to_lab(lin: tuple[float, float, float]) -> tuple[float, float, float]:
+    r, g, b = lin
+    x = (0.4124564 * r + 0.3575761 * g + 0.1804375 * b) / 0.95047
+    y = (0.2126729 * r + 0.7151522 * g + 0.0721750 * b) / 1.00000
+    z = (0.0193339 * r + 0.1191920 * g + 0.9503041 * b) / 1.08883
+
+    def _f(t: float) -> float:
+        return t ** (1.0 / 3.0) if t > 216 / 24389 else (841 / 108) * t + 4 / 29
+
+    fx, fy, fz = _f(x), _f(y), _f(z)
+    return 116.0 * fy - 16.0, 500.0 * (fx - fy), 200.0 * (fy - fz)
+
+
+def _ciede2000(
+    lab1: tuple[float, float, float], lab2: tuple[float, float, float]
+) -> float:
+    l1, a1, b1 = lab1
+    l2, a2, b2 = lab2
+    c1 = math.hypot(a1, b1)
+    c2 = math.hypot(a2, b2)
+    c_bar = (c1 + c2) / 2.0
+    c_bar7 = c_bar**7
+    g = 0.5 * (1.0 - math.sqrt(c_bar7 / (c_bar7 + 25.0**7)))
+    a1p, a2p = (1.0 + g) * a1, (1.0 + g) * a2
+    c1p, c2p = math.hypot(a1p, b1), math.hypot(a2p, b2)
+    h1p = math.degrees(math.atan2(b1, a1p)) % 360.0 if c1p > 1e-12 else 0.0
+    h2p = math.degrees(math.atan2(b2, a2p)) % 360.0 if c2p > 1e-12 else 0.0
+    dlp = l2 - l1
+    dcp = c2p - c1p
+    if c1p * c2p == 0.0:
+        dhp = 0.0
+    elif abs(h2p - h1p) <= 180.0:
+        dhp = h2p - h1p
+    elif h2p - h1p > 180.0:
+        dhp = h2p - h1p - 360.0
+    else:
+        dhp = h2p - h1p + 360.0
+    dh_cap = 2.0 * math.sqrt(c1p * c2p) * math.sin(math.radians(dhp / 2.0))
+    l_barp = (l1 + l2) / 2.0
+    c_barp = (c1p + c2p) / 2.0
+    if c1p * c2p == 0.0:
+        h_barp = h1p + h2p
+    elif abs(h1p - h2p) <= 180.0:
+        h_barp = (h1p + h2p) / 2.0
+    elif h1p + h2p < 360.0:
+        h_barp = (h1p + h2p + 360.0) / 2.0
+    else:
+        h_barp = (h1p + h2p - 360.0) / 2.0
+    t_term = (
+        1.0
+        - 0.17 * math.cos(math.radians(h_barp - 30.0))
+        + 0.24 * math.cos(math.radians(2.0 * h_barp))
+        + 0.32 * math.cos(math.radians(3.0 * h_barp + 6.0))
+        - 0.20 * math.cos(math.radians(4.0 * h_barp - 63.0))
+    )
+    d_theta = 30.0 * math.exp(-(((h_barp - 275.0) / 25.0) ** 2))
+    c_barp7 = c_barp**7
+    r_c = 2.0 * math.sqrt(c_barp7 / (c_barp7 + 25.0**7))
+    l_diff = (l_barp - 50.0) ** 2
+    s_l = 1.0 + (0.015 * l_diff) / math.sqrt(20.0 + l_diff)
+    s_c = 1.0 + 0.045 * c_barp
+    s_h = 1.0 + 0.015 * c_barp * t_term
+    r_t = -math.sin(math.radians(2.0 * d_theta)) * r_c
+    return math.sqrt(
+        (dlp / s_l) ** 2
+        + (dcp / s_c) ** 2
+        + (dh_cap / s_h) ** 2
+        + r_t * (dcp / s_c) * (dh_cap / s_h)
+    )
+
+
+def color_vision_delta_e(color_a: str, color_b: str) -> dict[str, float]:
+    """Compute CIEDE2000 differences under normal, Protanopia (P), and Deuteranopia (D)."""
+    lin_a = _hex_to_linear(color_a)
+    lin_b = _hex_to_linear(color_b)
+    return {
+        "normal": round(_ciede2000(_linear_to_lab(lin_a), _linear_to_lab(lin_b)), 2),
+        "protanopia": round(
+            _ciede2000(
+                _linear_to_lab(_simulate_linear(lin_a, _PROT_MATRIX)),
+                _linear_to_lab(_simulate_linear(lin_b, _PROT_MATRIX)),
+            ),
+            2,
+        ),
+        "deuteranopia": round(
+            _ciede2000(
+                _linear_to_lab(_simulate_linear(lin_a, _DEUT_MATRIX)),
+                _linear_to_lab(_simulate_linear(lin_b, _DEUT_MATRIX)),
+            ),
+            2,
+        ),
+    }
+
+
+def _et_solid_color(parent, theme) -> str:
+    if parent is None:
+        return "none"
+    fill = parent.find(f"{{{A}}}solidFill")
+    if fill is None:
+        return "none"
+    srgb = fill.find(f"{{{A}}}srgbClr")
+    if srgb is not None and re.fullmatch("[0-9a-fA-F]{6}", srgb.get("val", "")):
+        return "#" + srgb.attrib["val"].upper()
+    scheme = fill.find(f"{{{A}}}schemeClr")
+    if scheme is not None:
+        key = scheme.get("val", "")
+        mapped = {"tx1": "dk1", "tx2": "dk2", "bg1": "lt1", "bg2": "lt2"}.get(key, key)
+        value = theme.get(mapped, "")
+        if re.fullmatch("[0-9a-fA-F]{6}", value):
+            return "#" + value.upper()
+    return "none"
+
+
+def _chart_visual_info(deck, rels, node, theme) -> tuple[list[str], list[float]]:
+    """Extract distinct series/point colors and explicit line widths (pt) from a chart."""
+    refs = [ref for ns in (C, CX) for ref in node.getElementsByTagNameNS(ns, "chart")]
+    if not refs:
+        return [], []
+    rid = refs[0].getAttributeNS(R, "id")
+    rel_type, chart_path = rels.get(rid, ("", ""))
+    if rel_type not in (R + "/chart", CX_REL) or chart_path not in deck.parts:
+        return [], []
+    try:
+        root = ET.fromstring(deck.parts[chart_path])
+    except ET.ParseError:
+        return [], []
+    colors: list[str] = []
+    line_widths: list[float] = []
+
+    def _record_color(color: str) -> None:
+        if color != "none" and color not in colors:
+            colors.append(color)
+
+    def _inspect_sppr(sppr) -> None:
+        if sppr is None:
+            return
+        _record_color(_et_solid_color(sppr, theme))
+        ln = sppr.find(f"{{{A}}}ln")
+        if ln is not None and ln.find(f"{{{A}}}noFill") is None:
+            ln_color = _et_solid_color(ln, theme)
+            _record_color(ln_color)
+            if ln_color != "none" and ln.get("w") is not None:
+                try:
+                    line_widths.append(int(ln.attrib["w"]) / EMU_PER_PT)
+                except ValueError:
+                    pass
+
+    for ser in root.iter(f"{{{C}}}ser"):
+        _inspect_sppr(ser.find(f"{{{C}}}spPr"))
+        marker = ser.find(f"{{{C}}}marker")
+        if marker is not None:
+            _inspect_sppr(marker.find(f"{{{C}}}spPr"))
+        for dpt in ser.findall(f"{{{C}}}dPt"):
+            _inspect_sppr(dpt.find(f"{{{C}}}spPr"))
+    for ser in root.iter(f"{{{CX}}}series"):
+        _inspect_sppr(ser.find(f"{{{CX}}}spPr"))
+    return colors, line_widths
+
+
+def _boxes_adjacent(box_a, box_b, max_gap_mm: float = _CUD_ADJACENT_GAP_MM) -> bool:
+    ax, ay, aw, ah = box_a
+    bx, by, bw, bh = box_b
+    dx = max(0.0, max(ax, bx) - min(ax + aw, bx + bw))
+    dy = max(0.0, max(ay, by) - min(ay + ah, by + bh))
+    return math.hypot(dx, dy) <= max_gap_mm
+
+
+def _missing_alt_text(obj, node) -> str | None:
+    """Return Japanese object label if a picture/table/chart lacks alt text (descr/title)."""
+    if obj["type"] not in ("pic", "graphicFrame"):
+        return None
+    nv_tag = "nvPicPr" if obj["type"] == "pic" else "nvGraphicFramePr"
+    c_nv_pr = child(child(node, P, nv_tag), P, "cNvPr")
+    if c_nv_pr is not None:
+        if attr(c_nv_pr, "descr").strip() or attr(c_nv_pr, "title").strip():
+            return None
+        for ext in c_nv_pr.getElementsByTagNameNS("*", "decorative"):
+            if ext.getAttribute("val") in ("1", "true"):
+                return None
+    if obj["type"] == "pic":
+        return "画像"
+    if node.getElementsByTagNameNS(A, "tbl"):
+        return "表"
+    if any(node.getElementsByTagNameNS(ns, "chart") for ns in (C, CX)):
+        return "グラフ"
+    return "図表"
+
+
+def _visible_line_pt(obj, node, theme) -> float | None:
+    if obj["type"] not in ("sp", "cxnSp"):
+        return None
+    props = child(node, P, "spPr")
+    line = child(props, A, "ln")
+    if line is None or child(line, A, "noFill") is not None:
+        return None
+    if _color(line, theme) == "none" and obj["type"] != "cxnSp":
+        return None
+    raw_w = attr(line, "w")
+    if not raw_w:
+        return None
+    try:
+        return int(raw_w) / EMU_PER_PT
+    except ValueError:
+        return None
 
 
 def _advance(c, size):
@@ -357,11 +597,19 @@ def _width_hint(metrics, obj, objects, slide_width, gap):
     return f"　幅の候補 {width:g} mm（左へ {shift:.2f} mm）"
 
 
-def inspect_deck(source, min_font=12, min_gap=0):
+def inspect_deck(source, min_font=12, min_gap=0, *, min_line_pt=1.0, min_cud_de=12.0):
     require(
         math.isfinite(min_gap) and min_gap >= 0, "最小余白は0以上のmmで指定してください"
     )
     require(0 <= min_font <= 4000, "文字サイズの下限が不正です")
+    require(
+        math.isfinite(min_line_pt) and min_line_pt >= 0,
+        "最小線幅は0以上のptで指定してください",
+    )
+    require(
+        math.isfinite(min_cud_de) and min_cud_de >= 0,
+        "色覚色差の閾値は0以上で指定してください",
+    )
     deck = Template(source)
     w, h = [s / EMU for s in deck.size]
     require(w > 0 and h > 0 and deck.slide_paths, "表示できるスライドがありません")
@@ -388,6 +636,8 @@ def inspect_deck(source, min_font=12, min_gap=0):
         svg = []
         targets = []
         checks = []
+        colored_shapes = []
+        chart_palettes = []
         for message in slide.warnings:
             if not message.startswith("追跡IDなし"):
                 visual.append(
@@ -442,9 +692,108 @@ def inspect_deck(source, min_font=12, min_gap=0):
                             review.update(entry)
                             review["message"] += hint
                 checks.append({"id": name, **entry})
+            if min_line_pt > 0:
+                line_pt = _visible_line_pt(obj, node, theme)
+                if line_pt is not None and line_pt < min_line_pt:
+                    warn(
+                        "thin_line",
+                        f"線が細すぎます（{line_pt:g} pt < {min_line_pt:g} pt）",
+                        severity="warning",
+                        line_pt=round(line_pt, 3),
+                        min_line_pt=min_line_pt,
+                    )
+            if obj["type"] == "graphicFrame" and any(
+                node.getElementsByTagNameNS(ns, "chart") for ns in (C, CX)
+            ):
+                series_colors, chart_lines = _chart_visual_info(
+                    deck, rels, node, theme
+                )
+                if series_colors:
+                    chart_palettes.append((name, box, series_colors))
+                if min_line_pt > 0:
+                    thin_chart = [lw for lw in chart_lines if lw < min_line_pt]
+                    if thin_chart:
+                        thin_min = min(thin_chart)
+                        warn(
+                            "thin_line",
+                            f"グラフ系列の線が細すぎます（{thin_min:g} pt < {min_line_pt:g} pt）",
+                            severity="warning",
+                            line_pt=round(thin_min, 3),
+                            min_line_pt=min_line_pt,
+                        )
+            missing_label = _missing_alt_text(obj, node)
+            if missing_label is not None:
+                warn(
+                    "alt_text",
+                    f"{missing_label}に代替テキスト（descr / title）がありません",
+                    severity="warning",
+                    object_type=obj["type"],
+                )
+            if obj["type"] == "sp":
+                fill_color = _color(child(node, P, "spPr"), theme)
+                if fill_color != "none":
+                    colored_shapes.append((name, box, fill_color.upper()))
+            elif obj["type"] == "cxnSp":
+                ln_color = _color(child(child(node, P, "spPr"), A, "ln"), theme)
+                if ln_color != "none":
+                    colored_shapes.append((name, box, ln_color.upper()))
             if obj.get("text", "").strip() or obj["type"] in ("pic", "graphicFrame"):
                 targets.append((name, ink, ink != box))
             svg.append(f"<g><title>{escape(name)}</title>{content}</g>")
+        if min_cud_de > 0:
+            for chart_name, chart_box, palette in chart_palettes:
+                for c1, c2 in combinations(palette, 2):
+                    delta = color_vision_delta_e(c1, c2)
+                    if delta["normal"] < min_cud_de:
+                        continue
+                    defs = [
+                        code
+                        for code, key in (("P", "protanopia"), ("D", "deuteranopia"))
+                        if delta[key] < min_cud_de
+                    ]
+                    if defs:
+                        worst = min(delta["protanopia"], delta["deuteranopia"])
+                        labels = "・".join(f"{d}型" for d in defs)
+                        visual.append(
+                            {
+                                "code": "color_vision",
+                                "severity": "warning",
+                                "source": "chart_series",
+                                "colors": [c1, c2],
+                                "deficiencies": defs,
+                                "delta_e": delta,
+                                "ids": [chart_name],
+                                "boxes": [chart_box],
+                                "message": f"色覚特性（{labels}）で判別困難な系列色（{c1} / {c2}、ΔE00={worst:.1f}）",
+                            }
+                        )
+            for (a, box_a, c1), (b, box_b, c2) in combinations(colored_shapes, 2):
+                if c1 == c2 or not _boxes_adjacent(box_a, box_b):
+                    continue
+                delta = color_vision_delta_e(c1, c2)
+                if delta["normal"] < min_cud_de:
+                    continue
+                defs = [
+                    code
+                    for code, key in (("P", "protanopia"), ("D", "deuteranopia"))
+                    if delta[key] < min_cud_de
+                ]
+                if defs:
+                    worst = min(delta["protanopia"], delta["deuteranopia"])
+                    labels = "・".join(f"{d}型" for d in defs)
+                    visual.append(
+                        {
+                            "code": "color_vision",
+                            "severity": "warning",
+                            "source": "adjacent_shapes",
+                            "colors": [c1, c2],
+                            "deficiencies": defs,
+                            "delta_e": delta,
+                            "ids": [a, b],
+                            "boxes": [box_a, box_b],
+                            "message": f"色覚特性（{labels}）で判別困難な隣接配色（{c1} / {c2}、ΔE00={worst:.1f}）",
+                        }
+                    )
         for (a, first, estimated_a), (b, second, estimated_b) in combinations(
             targets, 2
         ):

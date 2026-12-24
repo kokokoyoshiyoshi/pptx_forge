@@ -102,7 +102,7 @@ py -3 -m pptx_forge preview outputs/check/revised.pptx --renderer powerpoint -o 
 
 ## 変更指示 JSON
 
-### スライドの複製・並べ替え
+### スライドの複製・並べ替え・任意位置挿入
 
 2ページの資料を「元の2ページ目 → 元の1ページ目 → 2ページ目の複製」の順にし、複製先だけタイトルを変更する例です。`Presentation.plan` と CLI の `patch --changes` で同じ配列を使います。
 
@@ -113,17 +113,31 @@ py -3 -m pptx_forge preview outputs/check/revised.pptx --renderer powerpoint -o 
 ]
 ```
 
-- `slide_order` は先頭の要素に単独で1回指定します。元のページ番号を1始まりですべて含めてください。初出は元のスライド、同じ番号の2回目以降はそれぞれ独立した複製です。
-- 複製は図形編集の前に行います。後続の `slide` は並べ替え後のページ番号です。差分の `slide_order` と `slide_copy` には内部のスライド ID が表示されます。
-- 複製先は元のレイアウトと画像を参照し、ノート・グラフ・埋め込みブックは個別に持ちます。他ページへのリンクは元のリンク先を保ちます。コメント付きページの複製は対象外です。
-- セクションの開始位置を維持し、元の総ページ数を超えた分は最後のセクションに入れます。
+任意位置へ新規の空白または指定レイアウトのスライドを挿入する場合は、`insert_slides`（または `slide_order` 内の `{"new":true,"layout":...}`）を使います。
 
-### 図形の編集
+```json
+[
+  {"insert_slides":[{"position":1,"layout":"白紙"},{"position":3,"layout":2}]},
+  {"slide":1,"add_object":{"id":"cover-note","type":"sticky","box_mm":[20,30,80,35],"text":"会議メモ"}}
+]
+```
+
+- `slide_order` は先頭の要素に単独で1回指定します。元のページ番号を1始まりですべて含めてください。初出は元のスライド、同じ番号の2回目以降はそれぞれ独立した複製です。`{"new":true}`（任意の `layout` 番号・名前付き）を混在させると、その位置に新規スライドを挿入します。
+- `insert_slides` は先頭（`slide_order` と併用する場合はその直後）に単独で1回指定します。各要素は `position`（1始まりの挿入位置、配列順に適用）と任意の `layout`（省略時は空白または唯一のレイアウト）を受け付けます。
+- 複製・挿入は図形編集の前に行います。後続の `slide` は反映後のページ番号です。差分の `slide_order`・`slide_copy`・`slide_insert` には内部のスライド ID が表示されます。
+- 複製先は元のレイアウトと画像を参照し、ノート・グラフ・埋め込みブックは個別に持ちます。他ページへのリンクは元のリンク先を保ちます。コメント付きページの複製は対象外です。
+- セクション（`p14:sectionLst`）の整合を保ち、`insert_slides` は挿入位置のセクションへ、`slide_order` の増分は最後のセクションへ組み込みます。既存のノート・グラフ・リレーションは壊しません。
+
+### 図形の追加・削除・書式変更・編集
 
 図形ごとに slide（編集時の表示順、1始まり）と id（生成時の識別子）を指定します。折れ線の各直線には segment（1始まり）も指定します。同一図形への操作は1要素にまとめます。座標はグループの内外ともスライド左上基準の mm です。
 
 | 項目 | 内容 |
 |---|---|
+| add_object | 既存スライドへ編集可能な新規図形を追加（標準図形・`textbox`・`sticky` 付箋カード）。一意な `p:cNvPr/@id` と追跡 ID を付与し、`a:noAutofit` とスライド領域内を検証。`slide` と `add_object` のみ単独指定 |
+| remove | `true` で既存図形を削除（`remove` は他の編集項目と併用不可）。接着コネクタ（`a:stCxn` / `a:endCxn`）が残る場合は既定でエラー拒否し、同時削除または `"remove_connections": true` で連動削除 |
+| fill | 塗り色の変更（標準図形・文字枠）。`RRGGBB` / `#RRGGBB` / `theme:*` / `none`。図形高さ・文字サイズは自動変更しない |
+| stroke / line_pt | 線色（`RRGGBB` / `#RRGGBB` / `theme:*` / `none`）と線幅（pt）。図形・線・画像が対象。矢印形状や図形高さ・文字サイズは保持 |
 | move_mm | [右へ, 下へ]。負数可。グループ全体、表、画像も対象 |
 | box_mm | [左, 上, 幅, 高さ]。グループ・画像・グラフも対応。表は移動のみ |
 | points_mm | [[始点X, 始点Y], [終点X, 終点Y]]。独立直線の向きも変更可能。隣接線は自動追従しません |
@@ -133,6 +147,19 @@ py -3 -m pptx_forge preview outputs/check/revised.pptx --renderer powerpoint -o 
 | font_pt | 図形内の各ランの明示文字サイズ |
 | table_cells | 表の左上を A1 としたセル番地と新しい値 |
 | chart_cells | グラフが参照する埋め込み Excel のセル番地と新しい値 |
+
+付箋カードを追加し、既存図形の色変更と不要図形の削除をまとめて行う例です。
+
+```json
+[
+  {"slide":1,"add_object":{"id":"memo-1","type":"sticky","box_mm":[220,120,90,35],"text":"次回確認事項","fill":"yellow"}},
+  {"slide":1,"id":"mix-body","fill":"theme:accent2","stroke":"15599C","line_pt":2},
+  {"slide":1,"id":"old-box","remove":true,"remove_connections":true}
+]
+```
+
+- `add_object` には `id`、`type`（標準図形プリセット・`textbox`・`sticky`）、`box_mm`（または `box`）が必須です。`text`・`paragraphs`・`fill`・`stroke`・`line_pt`・`font`・`font_pt`・`color`・`bold`・`align`・`valign`・`role`・`name` を指定できます（`paragraphs` 内の `link` は未対応）。`sticky` は丸角図形に付箋既定色（`yellow`/`blue`/`green`/`pink`/`purple`/`orange`/`gray` または RGB・`theme:*`）を適用します。
+- 接着コネクタ（`straightConnector1`・`line`・`bentConnector3`・`curvedConnector3`）は接続先図形の移動時に自動再計算されます。上下方向発進の90度回転付き `bentConnector3` / `curvedConnector3` も `connections.connector_geometry()` で座標・反転・回転・`adj1` を安全に追従更新します。
 
 混在書式の図形で「100秒」を「2分30秒」に変更します。
 
@@ -177,9 +204,10 @@ py -3 -m pptx_forge preview outputs/check/revised.pptx --renderer powerpoint -o 
 ## 同期範囲と復旧
 
 - live.json は部分修正用の現況データです。build 用の spec.json への完全な逆変換は行いません。slides の objects は背面順に親子を展開し、parent が親の識別子です。前回版の指定は任意です。
+- 会議後のコメント・付箋差分抽出：`inventory()` / `sync()` の各スライドに `comments`（`ppt/comments/*.xml`・スレッドコメントと `commentAuthors.xml` / `authors.xml` から抽出した `author`・`author_id`・`date`・`index`・`text`・`pos`・`pos_mm`）を収録します。`sync --previous` の `changes`（`diff()`）には新規追加図形・付箋の詳細付き `added`（`name`・`shape_id`・`type`・`text`・`box_mm` 等）と `comment_added` / `comment_removed` / `comment_changed` が入り、さらにトップレベルの `added_objects` に全スライド横断の追加図形一覧をまとめます。空欄付箋への追記は `changed`（`text` 差分）として検出されます。
 - 同一資料の版間で slide_id と追跡 ID・区間を比較します。追跡 ID がない場合の数値 ID は対応候補です。コピー、ID変更、別資料への貼り付けでは追加・削除として現れる場合があります。重複した対象の自動修正は停止します。
 - font_pt はランごとの明示値、format_hash は直接指定の書式などの変化を検出します。継承後の見た目は判定しません。changed_parts は内部部品の差です。未知要素は保持します。再保存だけでも差が出る場合があります。
-- 座標操作は1要素につき1種類です。回転した図形や回転グループ内、配置情報のない図形は座標変更できません。親と子の座標を変える場合は別の版に分け、毎回同期します。矢印の向きは始終点を逆にします。
+- 座標操作は1要素につき1種類です。回転した図形や回転グループ内、配置情報のない図形は座標変更できません（ただし90度回転付き追従コネクタの移動再計算には対応します）。親と子の座標を変える場合は別の版に分け、毎回同期します。矢印の向きは始終点を逆にします。
 - SHA-256 が異なる場合は最新版で sync をやり直し、修正対象を再確認します。出力先が存在する場合は新しい版名を指定します。patch は全件の検証後に別名で保存し、表示確認は preview で行います。レビュー履歴は自動採番されないため、版ごとに保存先を分けます。
 
 ## レイアウト操作

@@ -15,18 +15,27 @@ from pptx_forge import (
     build,
 )
 from pptx_forge.data import read_excel
-from pptx_forge.package import CX, OPC, A, C, P, R, opc_xml
+from pptx_forge.office import slide_parts
+from pptx_forge.package import CX, NS, OPC, A, C, P, R, opc_xml
 from pptx_forge.patch import patch
 from pptx_forge.sync import (
     Slide,
     child,
     children,
+    diff,
     inventory,
     sync,
     text_content,
     transform,
 )
-from pptx_forge.template import P14, PRESENTATION, TYPES, Template, _relationships
+from pptx_forge.template import (
+    P14,
+    PRESENTATION,
+    RELATIONS,
+    TYPES,
+    Template,
+    _relationships,
+)
 
 EX = Path(__file__).resolve().parents[1] / "examples"
 
@@ -611,3 +620,655 @@ def test_duplicate_notes_and_sections(two_pages, tmp_path):
     assert ("/" + copied_note).encode() in result.parts[TYPES]
     root = ET.fromstring(result.parts[PRESENTATION])
     assert [int(n.attrib["id"]) for n in root.iter(f"{{{P14}}}sldId")] == result.ids
+
+
+def test_add_object_shapes_sticky_and_validation(tmp_path):
+    source = sample(tmp_path)
+    original = source.read_bytes()
+    edits = [
+        {
+            "slide": 1,
+            "add_object": {
+                "id": "added-rect",
+                "type": "rect",
+                "name": "追加ボックス",
+                "box_mm": [20, 140, 70, 25],
+                "text": "追加テキスト",
+                "fill": "theme:accent2",
+                "stroke": "15599C",
+                "line_pt": 1.25,
+                "font_pt": 14,
+            },
+        },
+        {
+            "slide": 1,
+            "add_object": {
+                "id": "added-text",
+                "type": "textbox",
+                "box_mm": [100, 140, 80, 20],
+                "text": "補足ラベル",
+                "align": "left",
+                "valign": "top",
+            },
+        },
+        {
+            "slide": 1,
+            "add_object": {
+                "id": "added-sticky",
+                "type": "sticky",
+                "name": "会議付箋",
+                "box_mm": [190, 130, 80, 35],
+                "text": "仮説Bを次週検証",
+                "fill": "green",
+            },
+        },
+    ]
+    deck = Presentation(source)
+    plan = deck.plan(edits)
+    added_changes = [c for c in plan.changes if c["field"] == "added"]
+    assert len(added_changes) == 3
+    sticky_diff = next(c for c in added_changes if c.get("id") == "added-sticky")
+    assert sticky_diff["text"] == "仮説Bを次週検証"
+    assert sticky_diff["box_mm"] == [190.0, 130.0, 80.0, 35.0]
+
+    out = tmp_path / "added.pptx"
+    plan.save_as(out)
+    assert source.read_bytes() == original
+    revised = Presentation(out)
+    assert revised.find_shape(1, id="added-rect")["text"] == "追加テキスト"
+    assert revised.find_shape(1, id="added-text")["box_mm"] == [100.0, 140.0, 80.0, 20.0]
+    sticky = revised.find_shape(1, id="added-sticky")
+    assert sticky["name"] == "会議付箋"
+    assert sticky["text"] == "仮説Bを次週検証"
+
+    # Unique numeric cNvPr/@id and a:noAutofit preserved on all added shapes.
+    slide_root = slide_parts(out)[0]
+    cnv_ids = [el.attrib["id"] for el in slide_root.findall(".//p:cNvPr", NS)]
+    assert len(cnv_ids) == len(set(cnv_ids))
+    added_sp = [
+        sp
+        for sp in slide_root.findall("p:cSld/p:spTree/p:sp", NS)
+        if sp.find(".//p:cNvPr", NS) is not None
+        and sp.find(".//p:cNvPr", NS).attrib["name"] in ("追加ボックス", "added-text", "会議付箋")  # type: ignore[union-attr]
+    ]
+    assert len(added_sp) == 3
+    for sp in added_sp:
+        assert sp.find(".//a:bodyPr/a:noAutofit", NS) is not None
+    sticky_sp = next(
+        sp
+        for sp in added_sp
+        if sp.find(".//p:cNvPr", NS).attrib["name"] == "会議付箋"  # type: ignore[union-attr]
+    )
+    assert sticky_sp.find(".//a:prstGeom[@prst='roundRect']", NS) is not None
+    assert sticky_sp.find(".//p:spPr/a:solidFill/a:srgbClr[@val='DCFCE7']", NS) is not None
+
+    # Invalid add_object cases fail atomically.
+    for bad in (
+        {"id": "title", "type": "rect", "box_mm": [10, 10, 20, 20]},  # duplicate id
+        {"id": "oob", "type": "rect", "box_mm": [300, 10, 80, 20]},  # out of slide
+        {"id": "zero", "type": "rect", "box_mm": [10, 10, 0, 20]},  # zero width
+        {"id": "unknown", "type": "cloud", "box_mm": [10, 10, 20, 20]},
+        {"id": "both", "type": "rect", "box": [10, 10, 20, 20], "box_mm": [10, 10, 20, 20]},
+        {
+            "id": "with-link",
+            "type": "textbox",
+            "box_mm": [10, 10, 50, 20],
+            "paragraphs": [{"runs": [{"text": "link", "link": "https://example.org"}]}],
+        },
+    ):
+        with pytest.raises(ValueError):
+            deck.plan([{"slide": 1, "add_object": bad}])
+
+
+def test_remove_shape_and_connector_guard(tmp_path):
+    # Unattached shape removal by tracking id.
+    flow = sample(tmp_path)
+    out = modify(flow, {"id": "note", "remove": True})
+    assert "note" not in objects(out)
+    assert "title" in objects(out)
+
+    # Attached connector guard on connectors.json.
+    conn = sample(tmp_path, "connectors")
+    with pytest.raises(ValueError, match="接着"):
+        modify(conn, {"id": "prep", "remove": True})
+    assert not conn.with_suffix(".out.pptx").exists()
+
+    # Explicit simultaneous removal (both orders) succeeds safely.
+    both_a = Presentation(conn).plan(
+        [
+            {"slide": 1, "id": "prep", "remove": True},
+            {"slide": 1, "id": "to-test", "remove": True},
+        ]
+    )
+    out_a = tmp_path / "both-a.pptx"
+    both_a.save_as(out_a)
+    assert "prep" not in objects(out_a) and "to-test" not in objects(out_a)
+
+    both_b = Presentation(conn).plan(
+        [
+            {"slide": 1, "id": "to-test", "remove": True},
+            {"slide": 1, "id": "prep", "remove": True},
+        ]
+    )
+    out_b = tmp_path / "both-b.pptx"
+    both_b.save_as(out_b)
+    assert "prep" not in objects(out_b) and "to-test" not in objects(out_b)
+
+    # Explicit remove_connections=True cascades attached connectors cleanly.
+    cascaded = tmp_path / "cascade.pptx"
+    Presentation(conn).plan(
+        [{"slide": 1, "id": "prep", "remove": True, "remove_connections": True}]
+    ).save_as(cascaded)
+    objs = objects(cascaded)
+    assert "prep" not in objs
+    assert "to-test" not in objs
+    assert "to-report" in objs and "test" in objs
+
+    # Invalid remove combinations rejected.
+    with pytest.raises(ValueError):
+        Presentation(conn).plan(
+            [
+                {"slide": 1, "id": "prep", "remove": True, "remove_connections": True},
+                {"slide": 1, "id": "to-test", "stroke": "FF0000"},
+            ]
+        )
+    with pytest.raises(ValueError):
+        Presentation(flow).plan([{"slide": 1, "id": "note", "remove": False}])
+    with pytest.raises(ValueError):
+        Presentation(flow).plan(
+            [{"slide": 1, "id": "note", "remove": True, "text": "x"}]
+        )
+
+
+def test_style_edits_fill_stroke_line_pt(tmp_path):
+    source = sample(tmp_path)
+    before = Presentation(source)
+    mix_before = before.find_shape(1, id="mix-body")
+    heat_before = before.find_shape(1, id="heat-body")
+
+    edits = [
+        {
+            "slide": 1,
+            "id": "mix-body",
+            "fill": "theme:accent2",
+            "stroke": "#AA3300",
+            "line_pt": 2.5,
+        },
+        {"slide": 1, "id": "heat-body", "fill": "none", "stroke": "none"},
+        {
+            "slide": 1,
+            "id": "transfer",
+            "segment": 1,
+            "stroke": "theme:accent3",
+            "line_pt": 3.0,
+        },
+    ]
+    out = tmp_path / "styled.pptx"
+    plan = before.plan(edits)
+    assert len(plan.changes) == 3
+    plan.save_as(out)
+
+    after = Presentation(out)
+    mix_after = after.find_shape(1, id="mix-body")
+    heat_after = after.find_shape(1, id="heat-body")
+    # Shape height/position and font size must never change automatically.
+    assert mix_after["box_mm"] == mix_before["box_mm"]
+    assert mix_after["font_pt"] == mix_before["font_pt"]
+    assert heat_after["box_mm"] == heat_before["box_mm"]
+    assert heat_after["font_pt"] == heat_before["font_pt"]
+
+    slide = Slide(Template(out).parts[Template(out).slide_paths[0]])
+    by_key = {(o["id"], o["segment"]): node for o, node, _ in slide.items}
+
+    mix_sppr = child(by_key[("mix-body", None)], P, "spPr")
+    assert mix_sppr is not None
+    sppr_tags = [el.localName for el in mix_sppr.childNodes if el.nodeType == el.ELEMENT_NODE]
+    assert sppr_tags.index("solidFill") < sppr_tags.index("ln")
+    assert child(child(mix_sppr, A, "solidFill"), A, "schemeClr").getAttribute("val") == "accent2"  # type: ignore[union-attr]
+    mix_ln = child(mix_sppr, A, "ln")
+    assert mix_ln is not None and mix_ln.getAttribute("w") == str(round(2.5 * 12700))
+    assert child(child(mix_ln, A, "solidFill"), A, "srgbClr").getAttribute("val") == "AA3300"  # type: ignore[union-attr]
+    assert child(child(by_key[("mix-body", None)], P, "txBody"), A, "bodyPr").getElementsByTagNameNS(A, "noAutofit")  # type: ignore[union-attr]
+
+    heat_sppr = child(by_key[("heat-body", None)], P, "spPr")
+    assert child(heat_sppr, A, "noFill") is not None
+    assert child(child(heat_sppr, A, "ln"), A, "noFill") is not None
+
+    line_ln = child(child(by_key[("transfer", "1")], P, "spPr"), A, "ln")
+    assert line_ln is not None and line_ln.getAttribute("w") == str(round(3.0 * 12700))
+    ln_tags = [el.localName for el in line_ln.childNodes if el.nodeType == el.ELEMENT_NODE]
+    assert ln_tags[0] == "solidFill"
+    assert "headEnd" in ln_tags and "tailEnd" in ln_tags
+
+    for bad in (
+        {"id": "mix-body", "fill": "not-a-color"},
+        {"id": "mix-body", "line_pt": -1},
+        {"id": "transfer", "segment": 1, "fill": "FF0000"},
+        {"id": "flow", "stroke": "FF0000"},
+    ):
+        with pytest.raises(ValueError):
+            before.plan([{"slide": 1, **bad}])
+
+
+def test_insert_slides_preserves_notes_charts_sections(two_pages, tmp_path):
+    # Add a section list and a notesSlide to slide 1 of two_pages.
+    deck = Template(two_pages)
+    parts = dict(deck.parts)
+    pres = ET.fromstring(parts[PRESENTATION])
+    ext = ET.SubElement(
+        ET.SubElement(pres, f"{{{P}}}extLst"), f"{{{P}}}ext", uri="sections"
+    )
+    sections = ET.SubElement(ext, f"{{{P14}}}sectionLst")
+    for sid in deck.ids:
+        sec = ET.SubElement(sections, f"{{{P14}}}section", name=f"sec-{sid}")
+        ET.SubElement(
+            ET.SubElement(sec, f"{{{P14}}}sldIdLst"), f"{{{P14}}}sldId", id=str(sid)
+        )
+    parts[PRESENTATION] = ET.tostring(pres)
+    note_path = "ppt/notesSlides/notesSlide1.xml"
+    parts[note_path] = ET.tostring(ET.Element(f"{{{P}}}notes"))
+    s1_rels_path = "ppt/slides/_rels/slide1.xml.rels"
+    s1_rels = ET.fromstring(parts[s1_rels_path])
+    ET.SubElement(
+        s1_rels,
+        f"{{{OPC}relationships}}Relationship",
+        Id="rId9",
+        Type=R + "/notesSlide",
+        Target="../notesSlides/notesSlide1.xml",
+    )
+    parts[s1_rels_path] = opc_xml(s1_rels)
+    note_rels = ET.Element(f"{{{OPC}relationships}}Relationships")
+    ET.SubElement(
+        note_rels,
+        f"{{{OPC}relationships}}Relationship",
+        Id="rId1",
+        Type=R + "/slide",
+        Target="../slides/slide1.xml",
+    )
+    parts["ppt/notesSlides/_rels/notesSlide1.xml.rels"] = opc_xml(note_rels)
+    types = ET.fromstring(parts[TYPES])
+    ET.SubElement(
+        types,
+        f"{{{OPC}content-types}}Override",
+        PartName="/" + note_path,
+        ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
+    )
+    parts[TYPES] = opc_xml(types)
+    source = tmp_path / "with-sections.pptx"
+    with ZipFile(source, "w") as z:
+        for name, data in parts.items():
+            z.writestr(name, data)
+
+    edits = [
+        {"insert_slides": [{"position": 1}, {"position": 3}, {"position": 5}]},
+        {
+            "slide": 1,
+            "add_object": {
+                "id": "cover-title",
+                "type": "textbox",
+                "box_mm": [20, 40, 200, 25],
+                "text": "先頭挿入ページ",
+            },
+        },
+        {
+            "slide": 3,
+            "add_object": {
+                "id": "mid-sticky",
+                "type": "sticky",
+                "box_mm": [30, 50, 90, 35],
+                "text": "中間挿入メモ",
+            },
+        },
+    ]
+    plan = Presentation(source).plan(edits)
+    assert [c["field"] for c in plan.changes].count("slide_insert") == 3
+    assert any(c["field"] == "added" and c.get("id") == "cover-title" for c in plan.changes)
+
+    out = tmp_path / "inserted.pptx"
+    plan.save_as(out)
+    result = Template(out)
+    assert len(result.ids) == 5
+    # Original slide 1 (flow) is now at index 1 (page 2), original slide 2 (research) at index 3 (page 4).
+    assert result.ids[1] == deck.ids[0]
+    assert result.ids[3] == deck.ids[1]
+    # Notes and chart preserved on their original slides.
+    assert _relationships(result.parts, result.slide_paths[1])["rId9"][1] == note_path
+    assert Presentation(out).find_shape(4, id="plot")["chart_cells"]["B2"] == 32
+    assert Presentation(out).find_shape(1, id="cover-title")["text"] == "先頭挿入ページ"
+    assert Presentation(out).find_shape(3, id="mid-sticky")["text"] == "中間挿入メモ"
+    # Section sldId order matches p:sldIdLst exactly.
+    pres_root = ET.fromstring(result.parts[PRESENTATION])
+    assert [int(n.attrib["id"]) for n in pres_root.iter(f"{{{P14}}}sldId")] == result.ids
+
+    # Also test slide_order with {"new": True} inline insertion.
+    out2 = tmp_path / "order-new.pptx"
+    Presentation(source).plan(
+        [
+            {"slide_order": [1, {"new": True}, 2]},
+            {
+                "slide": 2,
+                "add_object": {
+                    "id": "inline-box",
+                    "type": "rect",
+                    "box_mm": [20, 20, 60, 30],
+                    "text": "中間",
+                },
+            },
+        ]
+    ).save_as(out2)
+    res2 = Template(out2)
+    assert len(res2.ids) == 3
+    assert Presentation(out2).find_shape(2, id="inline-box")["text"] == "中間"
+
+    # Invalid insert_slides rejected atomically.
+    for bad in (
+        [{"insert_slides": []}],
+        [{"insert_slides": [{"position": 0}]}],
+        [{"insert_slides": [{"position": 4}]}],
+        [{"insert_slides": [{"position": True}]}],
+        [{"insert_slides": [{"position": 1, "layout": "missing"}]}],
+        [{"slide": 1, "id": "title", "text": "x"}, {"insert_slides": [{"position": 1}]}],
+    ):
+        with pytest.raises(ValueError):
+            Presentation(source).plan(bad)
+
+
+def test_refresh_connections_bent_and_curved_rotated(tmp_path):
+    spec = {
+        "version": 1,
+        "unit": "mm",
+        "aspect": "16:9",
+        "slides": [
+            {
+                "objects": [
+                    {"id": "a", "type": "rect", "box": [20, 20, 40, 20], "text": "A"},
+                    {"id": "b", "type": "rect", "box": [140, 80, 40, 20], "text": "B"},
+                    {"id": "c", "type": "rect", "box": [220, 120, 40, 20], "text": "C"},
+                    {
+                        "id": "bent-h",
+                        "type": "route",
+                        "connect": [
+                            {"id": "a", "side": "right"},
+                            {"id": "b", "side": "left"},
+                        ],
+                        "routing": "bent",
+                        "end": "triangle",
+                    },
+                    {
+                        "id": "bent-v",
+                        "type": "route",
+                        "connect": [
+                            {"id": "a", "side": "bottom"},
+                            {"id": "b", "side": "top"},
+                        ],
+                        "routing": "bent",
+                        "end": "triangle",
+                    },
+                    {
+                        "id": "curved-v",
+                        "type": "route",
+                        "connect": [
+                            {"id": "b", "side": "bottom"},
+                            {"id": "c", "side": "top"},
+                        ],
+                        "routing": "curved",
+                        "end": "triangle",
+                    },
+                    {
+                        "id": "straight-h",
+                        "type": "route",
+                        "connect": [
+                            {"id": "b", "side": "right"},
+                            {"id": "c", "side": "left"},
+                        ],
+                        "end": "triangle",
+                    },
+                ]
+            }
+        ],
+    }
+    source = build(spec, tmp_path / "routed.pptx")
+
+    # Customize adj1 on bent-v to verify preservation on refresh.
+    def set_adj(nodes):
+        gd = nodes["bent-v"].getElementsByTagNameNS(A, "gd")[0]
+        gd.setAttribute("fmla", "val 30000")
+
+    source = rewrite(source, set_adj)
+    # Move B to the left of A (flipping orientation!) and down, so all 4 connectors refresh.
+    out = tmp_path / "routed-moved.pptx"
+    plan = Presentation(source).plan([{"slide": 1, "id": "b", "box_mm": [10, 110, 40, 20]}])
+    assert len(plan.changes) == 5
+    plan.save_as(out)
+
+    moved = objects(out)
+    # a: [20, 20, 40, 20] -> right=(60, 30), bottom=(40, 40)
+    # b: [10, 110, 40, 20] -> left=(10, 120), top=(30, 110), bottom=(30, 130), right=(50, 120)
+    # c: [220, 120, 40, 20] -> top=(240, 120), left=(220, 130)
+    assert moved["bent-h"]["points_mm"] == [[60.0, 30.0], [10.0, 120.0]]
+    assert moved["bent-v"]["points_mm"] == [[40.0, 40.0], [30.0, 110.0]]
+    assert moved["bent-v"]["orientation"][0] == "5400000"
+    assert moved["curved-v"]["points_mm"] == [[30.0, 130.0], [240.0, 120.0]]
+    assert moved["curved-v"]["orientation"][0] == "5400000"
+    assert moved["straight-h"]["points_mm"] == [[50.0, 120.0], [220.0, 130.0]]
+
+    slide = Slide(Template(out).parts[Template(out).slide_paths[0]])
+    by_id = {o["id"]: node for o, node, _ in slide.items}
+    gd = by_id["bent-v"].getElementsByTagNameNS(A, "gd")[0]
+    assert gd.getAttribute("fmla") == "val 30000"
+
+
+def _attach_comments(source: Path, dest: Path, comments_xml: bytes, *, threaded: bool = False):
+    deck = Template(source)
+    parts = dict(deck.parts)
+    slide_rels_path = "ppt/slides/_rels/slide1.xml.rels"
+    slide_rels = ET.fromstring(parts[slide_rels_path])
+    pres_rels = ET.fromstring(parts[RELATIONS])
+    types = ET.fromstring(parts[TYPES])
+    link = f"{{{OPC}relationships}}Relationship"
+    override = f"{{{OPC}content-types}}Override"
+
+    if not threaded:
+        parts["ppt/comments/comment1.xml"] = comments_xml
+        parts["ppt/commentAuthors.xml"] = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p:cmAuthorLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+            '<p:cmAuthor id="0" name="山田太郎" initials="TY" lastIdx="2" clrIdx="0"/>'
+            '<p:cmAuthor id="1" name="佐藤花子" initials="HS" lastIdx="1" clrIdx="1"/>'
+            "</p:cmAuthorLst>"
+        ).encode()
+        ET.SubElement(
+            slide_rels,
+            link,
+            Id="rId80",
+            Type=R + "/comments",
+            Target="../comments/comment1.xml",
+        )
+        ET.SubElement(
+            pres_rels,
+            link,
+            Id="rId80",
+            Type=R + "/commentAuthors",
+            Target="commentAuthors.xml",
+        )
+        ET.SubElement(
+            types,
+            override,
+            PartName="/ppt/comments/comment1.xml",
+            ContentType="application/vnd.openxmlformats-officedocument.presentationml.comments+xml",
+        )
+        ET.SubElement(
+            types,
+            override,
+            PartName="/ppt/commentAuthors.xml",
+            ContentType="application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml",
+        )
+    else:
+        parts["ppt/threadedComments/threadedComment1.xml"] = comments_xml
+        parts["ppt/authors.xml"] = (
+            '<?xml version="1.0" encoding="UTF-8"?>'
+            '<p188:authorLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main">'
+            '<p188:author id="{A1}" name="鈴木一郎" initials="IS"/>'
+            "</p188:authorLst>"
+        ).encode()
+        ET.SubElement(
+            slide_rels,
+            link,
+            Id="rId81",
+            Type="http://schemas.microsoft.com/office/2018/10/relationships/threadedComment",
+            Target="../threadedComments/threadedComment1.xml",
+        )
+        ET.SubElement(
+            pres_rels,
+            link,
+            Id="rId81",
+            Type="http://schemas.microsoft.com/office/2018/10/relationships/authors",
+            Target="authors.xml",
+        )
+    parts[slide_rels_path] = opc_xml(slide_rels)
+    parts[RELATIONS] = opc_xml(pres_rels)
+    parts[TYPES] = opc_xml(types)
+    with ZipFile(dest, "w") as z:
+        for name, raw in parts.items():
+            z.writestr(name, raw)
+    return dest
+
+
+def test_post_meeting_comments_and_added_shapes_diff(tmp_path):
+    base_spec = {
+        "version": 1,
+        "unit": "mm",
+        "slides": [
+            {
+                "objects": [
+                    {
+                        "id": "board",
+                        "type": "sticky_grid",
+                        "box": [15, 25, 300, 140],
+                        "items": ["既存論点"],
+                        "blank_slots": 1,
+                    }
+                ]
+            }
+        ],
+    }
+    base = build(base_spec, tmp_path / "before-meeting.pptx")
+    assert inventory(Template(base))["slides"][0]["comments"] == []
+
+    # Simulate post-meeting edits: fill blank slot, add a new sticky shape, and insert a new slide with a sticky.
+    edited = tmp_path / "post-shapes.pptx"
+    Presentation(base).plan(
+        [
+            {"insert_slides": [{"position": 2}]},
+            {"slide": 1, "id": "board.blank1", "text": "会議で埋めた仮説"},
+            {
+                "slide": 1,
+                "add_object": {
+                    "id": "post-sticky-1",
+                    "type": "sticky",
+                    "name": "追加付箋1",
+                    "box_mm": [20, 145, 70, 30],
+                    "text": "追加論点A",
+                },
+            },
+            {
+                "slide": 2,
+                "add_object": {
+                    "id": "slide2-sticky",
+                    "type": "sticky",
+                    "name": "次アクション",
+                    "box_mm": [20, 30, 90, 35],
+                    "text": "見積もり確認",
+                },
+            },
+        ]
+    ).save_as(edited)
+
+    # Attach classic comments + threaded comment.
+    classic_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        '<p:cm authorId="0" dt="2026-12-24T10:00:00.000" idx="1">'
+        '<p:pos x="1440" y="720"/>'
+        "<p:text>ここの根拠データを追記</p:text>"
+        "</p:cm>"
+        '<p:cm authorId="1" dt="2026-12-24T10:15:00.000" idx="2">'
+        '<p:pos x="2880" y="1440"/>'
+        "<p:text>賛成です</p:text>"
+        "</p:cm>"
+        "</p:cmLst>"
+    ).encode()
+    with_classic = _attach_comments(edited, tmp_path / "with-classic.pptx", classic_xml)
+    threaded_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p188:cmLst xmlns:p188="http://schemas.microsoft.com/office/powerpoint/2018/8/main" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">'
+        '<p188:cm id="{C1}" authorId="{A1}" created="2026-12-24T11:00:00.000">'
+        '<p188:pos x="3600000" y="1800000"/>'
+        "<p188:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>スレッド返信</a:t></a:r></a:p></p188:txBody>"
+        "</p188:cm>"
+        "</p188:cmLst>"
+    ).encode()
+    after_meeting = _attach_comments(
+        with_classic, tmp_path / "after-meeting.pptx", threaded_xml, threaded=True
+    )
+
+    live = tmp_path / "meeting-diff.json"
+    summary = sync(after_meeting, live, previous=base)
+    assert summary["comments"] == 3
+    data = json.loads(live.read_text(encoding="utf-8"))
+
+    comments = data["slides"][0]["comments"]
+    assert len(comments) == 3
+    assert comments[0] == {
+        "author": "山田太郎",
+        "author_id": "0",
+        "date": "2026-12-24T10:00:00.000",
+        "index": "1",
+        "text": "ここの根拠データを追記",
+        "pos": [1440, 720],
+        "pos_mm": [63.5, 31.75],
+    }
+    assert comments[1]["author"] == "佐藤花子"
+    assert comments[2]["author"] == "鈴木一郎"
+    assert comments[2]["text"] == "スレッド返信"
+    assert comments[2]["pos_mm"] == [100.0, 50.0]
+
+    # Verify diff entries for added shapes, filled blank slot, and added comments.
+    changes = data["changes"]
+    assert sum(1 for c in changes if c["field"] == "comment_added") == 3
+    added_entries = [c for c in changes if c["field"] == "added"]
+    assert len(added_entries) == 1
+    assert added_entries[0]["name"] == "追加付箋1"
+    assert added_entries[0]["text"] == "追加論点A"
+    assert added_entries[0]["box_mm"] == [20.0, 145.0, 70.0, 30.0]
+    assert any(
+        c["field"] == "changed" and c["changes"].get("text") == ["", "会議で埋めた仮説"]
+        for c in changes
+    )
+    # added_objects captures new shapes on both slide 1 and newly inserted slide 2.
+    assert [item["name"] for item in data["added_objects"]] == ["追加付箋1", "次アクション"]
+    assert [item["slide"] for item in data["added_objects"]] == [1, 2]
+
+    # Verify comment_changed and comment_removed in diff().
+    revised_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        '<p:cm authorId="0" dt="2026-12-24T12:00:00.000" idx="1">'
+        '<p:pos x="1440" y="720"/>'
+        "<p:text>根拠データ追記済み</p:text>"
+        "</p:cm>"
+        "</p:cmLst>"
+    ).encode()
+    later = _attach_comments(edited, tmp_path / "later.pptx", revised_xml)
+    delta = diff(inventory(Template(with_classic)), inventory(Template(later)))
+    assert any(
+        c["field"] == "comment_changed"
+        and c["before"]["text"] == "ここの根拠データを追記"
+        and c["after"]["text"] == "根拠データ追記済み"
+        for c in delta
+    )
+    assert any(
+        c["field"] == "comment_removed" and c["comment"]["author"] == "佐藤花子"
+        for c in delta
+    )

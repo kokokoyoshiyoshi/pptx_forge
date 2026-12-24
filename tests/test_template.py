@@ -10,10 +10,20 @@ from zipfile import ZipFile
 import pytest
 
 from pptx_forge import build, validate
-from pptx_forge.cli import main
+from pptx_forge.cli import main, review
+from pptx_forge.drawing import compile_deck
 from pptx_forge.office import preview, slide_parts
-from pptx_forge.package import NS, OPC, R
-from pptx_forge.template import PRESENTATION, RELATIONS, TYPES, Template
+from pptx_forge.package import (
+    NS,
+    OPC,
+    P,
+    R,
+    notes_master,
+    notes_slide,
+    opc_xml,
+    write_package,
+)
+from pptx_forge.template import P14, PRESENTATION, RELATIONS, TYPES, Template
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "examples"
@@ -271,3 +281,411 @@ def test_zero_slide_template(brand, tmp_path):
         Template(out).describe()["layouts"][0]["fonts"]["minorFont.latin"]
         == "Meiryo UI"
     )
+
+
+def _assert_package_integrity(output: Path):
+    with ZipFile(output) as archive:
+        names = archive.namelist()
+        assert len(set(names)) == len(names)
+        name_set = {n.casefold() for n in names}
+        for rel in (p for p in names if p.endswith(".rels")):
+            base = "" if rel == "_rels/.rels" else posixpath.dirname(posixpath.dirname(rel))
+            for ref in ET.fromstring(archive.read(rel)):
+                if ref.get("TargetMode") != "External":
+                    target = posixpath.normpath(
+                        posixpath.join(base, ref.attrib["Target"])
+                    ).lstrip("/")
+                    assert target.casefold() in name_set, f"broken rel {rel} -> {target}"
+        types = ET.fromstring(archive.read(TYPES))
+        for el in types:
+            part_name = el.get("PartName")
+            if part_name is not None:
+                assert (
+                    part_name.lstrip("/").casefold() in name_set
+                ), f"stale Content_Types override: {part_name}"
+
+
+def _enriched_template(brand: Path, dest: Path) -> Path:
+    """Create a template with existing slide notes, comments, sections, custShow, slide media, and master logo."""
+    with ZipFile(brand) as z:
+        parts = {name: z.read(name) for name in z.namelist()}
+
+    link = f"{{{OPC}relationships}}Relationship"
+    override = f"{{{OPC}content-types}}Override"
+
+    # Add master logo image (must survive master_only).
+    master_logo = b'<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"/>'
+    parts["ppt/media/master-logo.svg"] = master_logo
+    m_rels = ET.fromstring(parts["ppt/slideMasters/_rels/slideMaster1.xml.rels"])
+    ET.SubElement(
+        m_rels,
+        link,
+        Id="rId99",
+        Type=R + "/image",
+        Target="../media/master-logo.svg",
+    )
+    parts["ppt/slideMasters/_rels/slideMaster1.xml.rels"] = opc_xml(m_rels)
+
+    # Add slide-only image, notesSlide, notesMaster, comment, commentAuthors.
+    parts["ppt/media/slide-only.png"] = b"\x89PNG\r\n\x1a\n"
+    parts["ppt/notesMasters/notesMaster1.xml"] = ET.tostring(
+        notes_master(), encoding="utf-8", xml_declaration=True
+    )
+    nm_rels = ET.Element(f"{{{OPC}relationships}}Relationships")
+    ET.SubElement(
+        nm_rels, link, Id="rId1", Type=R + "/theme", Target="../theme/theme1.xml"
+    )
+    parts["ppt/notesMasters/_rels/notesMaster1.xml.rels"] = opc_xml(nm_rels)
+
+    parts["ppt/notesSlides/notesSlide1.xml"] = ET.tostring(
+        notes_slide("旧表紙の発表者ノート"), encoding="utf-8", xml_declaration=True
+    )
+    ns_rels = ET.Element(f"{{{OPC}relationships}}Relationships")
+    ET.SubElement(ns_rels, link, Id="rId1", Type=R + "/slide", Target="../slides/slide1.xml")
+    ET.SubElement(
+        ns_rels,
+        link,
+        Id="rId2",
+        Type=R + "/notesMaster",
+        Target="../notesMasters/notesMaster1.xml",
+    )
+    parts["ppt/notesSlides/_rels/notesSlide1.xml.rels"] = opc_xml(ns_rels)
+
+    parts["ppt/comments/comment1.xml"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p:cmLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        '<p:cm authorId="0" dt="2026-12-24T09:00:00.000" idx="1">'
+        '<p:pos x="100" y="100"/><p:text>旧コメント</p:text></p:cm></p:cmLst>'
+    ).encode()
+    parts["ppt/commentAuthors.xml"] = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<p:cmAuthorLst xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">'
+        '<p:cmAuthor id="0" name="旧担当者" initials="OO" lastIdx="1" clrIdx="0"/>'
+        "</p:cmAuthorLst>"
+    ).encode()
+
+    s1_rels = ET.fromstring(parts["ppt/slides/_rels/slide1.xml.rels"])
+    ET.SubElement(
+        s1_rels, link, Id="rId50", Type=R + "/image", Target="../media/slide-only.png"
+    )
+    ET.SubElement(
+        s1_rels,
+        link,
+        Id="rId51",
+        Type=R + "/notesSlide",
+        Target="../notesSlides/notesSlide1.xml",
+    )
+    ET.SubElement(
+        s1_rels,
+        link,
+        Id="rId52",
+        Type=R + "/comments",
+        Target="../comments/comment1.xml",
+    )
+    parts["ppt/slides/_rels/slide1.xml.rels"] = opc_xml(s1_rels)
+
+    pres_rels = ET.fromstring(parts[RELATIONS])
+    ET.SubElement(
+        pres_rels,
+        link,
+        Id="rId50",
+        Type=R + "/notesMaster",
+        Target="notesMasters/notesMaster1.xml",
+    )
+    ET.SubElement(
+        pres_rels,
+        link,
+        Id="rId51",
+        Type=R + "/commentAuthors",
+        Target="commentAuthors.xml",
+    )
+    parts[RELATIONS] = opc_xml(pres_rels)
+
+    pres = ET.fromstring(parts[PRESENTATION])
+    nm_list = ET.Element(f"{{{P}}}notesMasterIdLst")
+    nm_id = ET.SubElement(nm_list, f"{{{P}}}notesMasterId")
+    nm_id.set(f"{{{R}}}id", "rId50")
+    pres.insert(1, nm_list)
+    cust = ET.SubElement(pres, f"{{{P}}}custShowLst")
+    show = ET.SubElement(cust, f"{{{P}}}custShow", name="OldShow", id="0")
+    ET.SubElement(ET.SubElement(show, f"{{{P}}}sldLst"), f"{{{P}}}sld").set(
+        f"{{{R}}}id", "rId2"
+    )
+    ext = ET.SubElement(
+        ET.SubElement(pres, f"{{{P}}}extLst"), f"{{{P}}}ext", uri="sections"
+    )
+    sec_lst = ET.SubElement(ext, f"{{{P14}}}sectionLst")
+    sec = ET.SubElement(sec_lst, f"{{{P14}}}section", name="旧セクション")
+    ET.SubElement(
+        ET.SubElement(sec, f"{{{P14}}}sldIdLst"), f"{{{P14}}}sldId", id="256"
+    )
+    parts[PRESENTATION] = ET.tostring(pres, encoding="utf-8", xml_declaration=True)
+
+    types = ET.fromstring(parts[TYPES])
+    for part_name, ctype in (
+        ("/ppt/media/master-logo.svg", "image/svg+xml"),
+        ("/ppt/media/slide-only.png", "image/png"),
+        (
+            "/ppt/notesMasters/notesMaster1.xml",
+            "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml",
+        ),
+        (
+            "/ppt/notesSlides/notesSlide1.xml",
+            "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
+        ),
+        (
+            "/ppt/comments/comment1.xml",
+            "application/vnd.openxmlformats-officedocument.presentationml.comments+xml",
+        ),
+        (
+            "/ppt/commentAuthors.xml",
+            "application/vnd.openxmlformats-officedocument.presentationml.commentAuthors+xml",
+        ),
+    ):
+        ET.SubElement(types, override, PartName=part_name, ContentType=ctype)
+    parts[TYPES] = opc_xml(types)
+
+    with ZipFile(dest, "w") as z:
+        for name, raw in parts.items():
+            z.writestr(name, raw)
+    return dest
+
+
+def test_master_only_build_strips_existing_slides_and_orphans(brand, tmp_path):
+    enriched = _enriched_template(brand, tmp_path / "enriched.pptx")
+    before = enriched.read_bytes()
+    data = spec()
+    # Add an internal link to slide 2 (only valid when existing slide is excluded!) and slide numbers.
+    data["slide_number"] = {"show_total": True}
+    data["slides"][0]["objects"].append(
+        {
+            "id": "jump",
+            "type": "textbox",
+            "box": [220, 46, 90, 14],
+            "paragraphs": [{"runs": [{"text": "次ページへ", "link": "slide:2"}]}],
+        }
+    )
+    data["slides"][1]["notes"] = "新しい発表者ノート"
+
+    out = build(
+        data,
+        tmp_path / "master-only.pptx",
+        template=enriched,
+        base_dir=EXAMPLES,
+        master_only=True,
+    )
+    # Template original file must never be modified.
+    assert enriched.read_bytes() == before
+    _assert_package_integrity(out)
+
+    result = Template(out)
+    assert len(result.ids) == 2
+    assert result.size == Template(enriched).size
+    assert [layout.name for layout in result.layouts] == ["白紙", "研究報告"]
+    assert result.layouts[1].colors["accent1"] == "006B65"
+
+    with ZipFile(out) as z:
+        names = set(z.namelist())
+        # Master resources & notesMaster preserved.
+        assert "ppt/media/master-logo.svg" in names
+        assert "ppt/notesMasters/notesMaster1.xml" in names
+        # Old slide-only assets, old comments, old commentAuthors, old notesSlide1 stripped.
+        assert "ppt/media/slide-only.png" not in names
+        assert "ppt/comments/comment1.xml" not in names
+        assert "ppt/commentAuthors.xml" not in names
+        assert "ppt/notesSlides/notesSlide1.xml" not in names
+        # New notesSlide2 exists and references notesMaster1.
+        assert "ppt/notesSlides/notesSlide2.xml" in names
+        assert b"notesMaster1.xml" in z.read("ppt/notesSlides/_rels/notesSlide2.xml.rels")
+        # Old sections and custShowLst removed from presentation.xml.
+        pres_raw = z.read(PRESENTATION)
+        assert b"sectionLst" not in pres_raw
+        assert b"custShowLst" not in pres_raw
+        # Internal link on slide 1 targets slide2.xml (not slide3.xml!).
+        assert b'Target="slide2.xml"' in z.read("ppt/slides/_rels/slide1.xml.rels")
+        # Slide numbers reflect 2-slide deck (1 / 2, 2 / 2).
+        pages = slide_parts(out)
+        assert len(pages) == 2
+        s1_text = "".join(t.text or "" for t in pages[0].findall(".//a:t", NS))
+        s2_text = "".join(t.text or "" for t in pages[1].findall(".//a:t", NS))
+        assert "1 / 2" in s1_text
+        assert "2 / 2" in s2_text
+        assert "テンプレート原本の表紙" not in s1_text
+
+
+def test_template_append_master_only_direct_and_non_mutating(brand, tmp_path):
+    base = Template(brand)
+    orig_ids = list(base.ids)
+    orig_parts = set(base.parts)
+    orig_bytes = brand.read_bytes()
+
+    size, compiled = compile_deck(
+        spec(), EXAMPLES, base.without_slides(), None
+    )
+    out = tmp_path / "direct-append.pptx"
+    with ZipFile(out, "w") as archive:
+        from io import BytesIO
+
+        # Verify direct Template.append(..., master_only=True) contract.
+        buf = BytesIO()
+        write_package(buf, size, compiled, template=base.without_slides())
+        with ZipFile(buf) as rendered:
+            for name in rendered.namelist():
+                archive.writestr(name, rendered.read(name))
+
+    # Also invoke base.append directly with master_only=True using a minimal writer.
+    direct = tmp_path / "direct-call.pptx"
+    called = []
+
+    def dummy_write(number, slide, assets, layout_rel, content_types, reserved):
+        called.append((number, layout_rel))
+        slide_path = f"ppt/slides/slide{number}.xml"
+        archive_ref.writestr(
+            slide_path, ET.tostring(slide, encoding="utf-8", xml_declaration=True)
+        )
+        rels = ET.Element(f"{{{OPC}relationships}}Relationships")
+        ET.SubElement(
+            rels,
+            f"{{{OPC}relationships}}Relationship",
+            Id="rId1",
+            Type=R + "/slideLayout",
+            Target=layout_rel,
+        )
+        archive_ref.writestr(f"ppt/slides/_rels/slide{number}.xml.rels", opc_xml(rels))
+        ET.SubElement(
+            content_types,
+            f"{{{OPC}content-types}}Override",
+            PartName="/" + slide_path,
+            ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
+        )
+
+    with ZipFile(direct, "w") as archive_ref:
+        base.append(archive_ref, compiled, dummy_write, master_only=True)
+
+    assert [num for num, _ in called] == [1, 2]
+    assert base.ids == orig_ids
+    assert set(base.parts) == orig_parts
+    assert brand.read_bytes() == orig_bytes
+    _assert_package_integrity(direct)
+    assert len(Template(direct).ids) == 2
+
+
+def test_master_only_validate_review_and_cli(brand, tmp_path, monkeypatch, capsys):
+    # validate() checks internal links against new slide count only.
+    two_slide = spec()
+    two_slide["slides"][0]["objects"].append(
+        {
+            "id": "link-bad",
+            "type": "textbox",
+            "box": [220, 46, 90, 14],
+            "paragraphs": [{"runs": [{"text": "3枚目", "link": "slide:3"}]}],
+        }
+    )
+    # Without master_only: 1 existing + 2 new = 3 slides -> valid.
+    validate(two_slide, base_dir=EXAMPLES, template=brand)
+    # With master_only: only 2 slides -> slide:3 rejected!
+    with pytest.raises(ValueError, match="範囲外"):
+        validate(two_slide, base_dir=EXAMPLES, template=brand, master_only=True)
+
+    # Error cases.
+    with pytest.raises(ValueError, match="テンプレート"):
+        validate(spec("flow"), master_only=True)
+    with pytest.raises(ValueError, match="テンプレート"):
+        build(spec("flow"), tmp_path / "no-tpl.pptx", master_only=True)
+    with pytest.raises(ValueError, match="真偽値"):
+        validate(spec(), base_dir=EXAMPLES, template=brand, master_only="yes")  # type: ignore[arg-type]
+
+    # CLI validate & build with --master-only.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pptx-forge",
+            "validate",
+            str(EXAMPLES / "template.json"),
+            "--template",
+            str(brand),
+            "--master-only",
+            "--no-profile",
+        ],
+    )
+    assert main() == 0
+    assert capsys.readouterr().out.strip() == "OK"
+
+    cli_out = tmp_path / "cli-master-only.pptx"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pptx-forge",
+            "build",
+            str(EXAMPLES / "template.json"),
+            "--template",
+            str(brand),
+            "--master-only",
+            "--no-profile",
+            "-o",
+            str(cli_out),
+        ],
+    )
+    assert main() == 0
+    capsys.readouterr()
+    assert len(slide_parts(cli_out)) == 2
+    _assert_package_integrity(cli_out)
+
+    # review(..., master_only=True) records existing_slides=0 and master_only=True.
+    monkeypatch.setattr(
+        "pptx_forge.cli.preview",
+        lambda deck, out, renderer: {"renderer": "none", "pages": 0},
+    )
+    project = tmp_path / "review-proj"
+    rep = review(
+        EXAMPLES / "template.json",
+        project,
+        "auto",
+        profile=None,
+        template=brand,
+        master_only=True,
+    )
+    assert rep["template"]["existing_slides"] == 0
+    assert rep["template"]["master_only"] is True
+    assert len(slide_parts(Path(rep["deck"]))) == 2
+    meta = json.loads((project / "history/v001/metadata.json").read_text(encoding="utf-8"))
+    assert meta["template"]["master_only"] is True
+
+    # CLI review --master-only exits 3 when renderer=="none" (stubbed) and produces 2 slides.
+    cli_proj = tmp_path / "cli-review"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pptx-forge",
+            "review",
+            str(EXAMPLES / "template.json"),
+            "--template",
+            str(brand),
+            "--master-only",
+            "--no-profile",
+            "-o",
+            str(cli_proj),
+        ],
+    )
+    assert main() == 3
+    cli_rep = json.loads(capsys.readouterr().out)
+    assert cli_rep["template"]["master_only"] is True
+    assert len(slide_parts(Path(cli_rep["deck"]))) == 2
+
+    # CLI --master-only without --template fails cleanly.
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "pptx-forge",
+            "validate",
+            str(EXAMPLES / "flow.json"),
+            "--master-only",
+            "--no-profile",
+        ],
+    )
+    with pytest.raises(SystemExit):
+        main()

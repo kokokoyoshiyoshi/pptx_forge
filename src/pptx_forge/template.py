@@ -8,11 +8,12 @@ from dataclasses import dataclass
 from hashlib import sha256
 from math import cos, radians, sin
 from pathlib import Path
+from urllib.parse import unquote
 from xml.dom import minidom
 from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
-from .package import NS, OPC, P, R, opc_xml
+from .package import NS, OPC, P, R, add, opc_xml, tree
 
 PRESENTATION = "ppt/presentation.xml"
 RELATIONS = "ppt/_rels/presentation.xml.rels"
@@ -21,6 +22,13 @@ RID = f"{{{R}}}id"
 P14 = "http://schemas.microsoft.com/office/powerpoint/2010/main"
 EMBED = f"{{{R}}}embed"
 SVG_BLIP = "{http://schemas.microsoft.com/office/drawing/2016/SVG/main}svgBlip"
+_COMMENT_REL_SUFFIXES = (
+    "/comments",
+    "/comment",
+    "/threadedComment",
+    "/commentAuthors",
+    "/authors",
+)
 
 
 def _rels_path(source):
@@ -396,7 +404,131 @@ class Template:
             )
         return options[0]
 
-    def append(self, archive, slides, write_slide):
+    def without_slides(self) -> "Template":
+        """Return an in-memory clone keeping masters/layouts/theme without existing slides."""
+        dom = minidom.parseString(self.parts[PRESENTATION])
+        root = dom.documentElement
+        if root is None:
+            raise ValueError("プレゼンテーションのルートがありません")
+        for sld_list in list(root.getElementsByTagNameNS(P, "sldIdLst")):
+            for child_node in list(sld_list.childNodes):
+                sld_list.removeChild(child_node)
+        for cust_show in list(root.getElementsByTagNameNS(P, "custShowLst")):
+            if cust_show.parentNode is not None:
+                cust_show.parentNode.removeChild(cust_show)
+        for sec_list in list(root.getElementsByTagNameNS(P14, "sectionLst")):
+            ext = sec_list.parentNode
+            if ext is not None:
+                ext.removeChild(sec_list)
+                if (
+                    ext.nodeType == ext.ELEMENT_NODE
+                    and ext.namespaceURI == P
+                    and ext.localName == "ext"
+                    and not any(
+                        c.nodeType == c.ELEMENT_NODE for c in ext.childNodes
+                    )
+                ):
+                    ext_lst = ext.parentNode
+                    if ext_lst is not None:
+                        ext_lst.removeChild(ext)
+                        if (
+                            ext_lst.nodeType == ext_lst.ELEMENT_NODE
+                            and ext_lst.namespaceURI == P
+                            and ext_lst.localName == "extLst"
+                            and not any(
+                                c.nodeType == c.ELEMENT_NODE
+                                for c in ext_lst.childNodes
+                            )
+                            and ext_lst.parentNode is not None
+                        ):
+                            ext_lst.parentNode.removeChild(ext_lst)
+
+        rels = ET.fromstring(self.parts[RELATIONS])
+        for rel in list(rels):
+            rel_type = rel.get("Type", "")
+            if rel_type == R + "/slide" or any(
+                rel_type.endswith(suffix) for suffix in _COMMENT_REL_SUFFIXES
+            ):
+                rels.remove(rel)
+
+        updated = dict(self.parts)
+        updated[PRESENTATION] = dom.toxml(encoding="utf-8")
+        updated[RELATIONS] = opc_xml(rels)
+
+        lookup = {name.casefold(): name for name in updated}
+        kept_keys: set[str] = set()
+        queue: list[str] = []
+
+        def enqueue(part_name: str) -> None:
+            canonical = lookup.get(part_name.casefold())
+            if canonical is not None and canonical not in kept_keys:
+                kept_keys.add(canonical)
+                queue.append(canonical)
+
+        enqueue("_rels/.rels")
+        enqueue(PRESENTATION)
+
+        while queue:
+            current = queue.pop(0)
+            if current == "_rels/.rels":
+                rels_key = current
+                base_dir = ""
+            else:
+                rels_key = lookup.get(_rels_path(current).casefold())
+                base_dir = posixpath.dirname(current)
+            if rels_key is None:
+                continue
+            kept_keys.add(rels_key)
+            try:
+                rel_root = ET.fromstring(updated[rels_key])
+            except ET.ParseError:
+                continue
+            for rel in rel_root:
+                if rel.get("TargetMode") == "External":
+                    continue
+                raw_target = rel.get("Target", "")
+                if not raw_target:
+                    continue
+                resolved = posixpath.normpath(
+                    posixpath.join(base_dir, raw_target)
+                ).lstrip("/")
+                if resolved.casefold() in lookup:
+                    enqueue(resolved)
+                else:
+                    unquoted = posixpath.normpath(
+                        posixpath.join(base_dir, unquote(raw_target))
+                    ).lstrip("/")
+                    enqueue(unquoted)
+
+        kept_fold = {name.casefold() for name in kept_keys}
+        types = ET.fromstring(updated[TYPES])
+        for el in list(types):
+            part_name = el.get("PartName")
+            if part_name is not None and part_name.lstrip("/").casefold() not in kept_fold:
+                types.remove(el)
+        updated[TYPES] = opc_xml(types)
+        kept_keys.add(TYPES)
+
+        stripped_parts = {
+            name: updated[name] for name in updated if name in kept_keys
+        }
+        clone = Template.__new__(Template)
+        clone.path = self.path
+        clone.digest = self.digest
+        clone.parts = stripped_parts
+        clone.size = self.size
+        clone.ids = []
+        clone.slide_paths = []
+        clone.layouts = self.layouts
+        clone.masters = self.masters
+        return clone
+
+    def append(self, archive, slides, write_slide, *, master_only: bool = False):
+        if type(master_only) is not bool:
+            raise ValueError("master_only は真偽値で指定してください")
+        if master_only:
+            self.without_slides().append(archive, slides, write_slide, master_only=False)
+            return
         # DOM retains prefixes referenced in mc:Ignorable and other extension attributes.
         dom = minidom.parseString(self.parts[PRESENTATION])
         root = dom.documentElement
@@ -604,31 +736,201 @@ def _update_sections(root, original_ids, ordered_ids):
         lists[-1].appendChild(member)
 
 
+def _blank_slide_xml() -> bytes:
+    root = ET.Element(f"{{{P}}}sld")
+    tree(root)
+    add(add(root, "p:clrMapOvr"), "a:masterClrMapping")
+    return ET.tostring(root, encoding="utf-8", xml_declaration=True)
+
+
+def _create_blank_slide(parts, rels, used, types, reserved, layout):
+    number = 0
+    while True:
+        number += 1
+        slide_path = f"ppt/slides/slide{number}.xml"
+        rel_path = f"ppt/slides/_rels/slide{number}.xml.rels"
+        if (
+            slide_path.casefold() not in reserved
+            and rel_path.casefold() not in reserved
+        ):
+            break
+    reserved.add(slide_path.casefold())
+    reserved.add(rel_path.casefold())
+    parts[slide_path] = _blank_slide_xml()
+    slide_rels = ET.Element(f"{{{OPC}relationships}}Relationships")
+    ET.SubElement(
+        slide_rels,
+        f"{{{OPC}relationships}}Relationship",
+        Id="rId1",
+        Type=R + "/slideLayout",
+        Target=posixpath.relpath(layout.path, "ppt/slides"),
+    )
+    parts[rel_path] = opc_xml(slide_rels)
+    ET.SubElement(
+        types,
+        f"{{{OPC}content-types}}Override",
+        PartName="/" + slide_path,
+        ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
+    )
+    rid = _add_slide_link(rels, used, posixpath.relpath(slide_path, "ppt"))
+    return slide_path, rid
+
+
+def _new_slide_id_node(dom, slide_id: int, rid: str):
+    node = dom.createElementNS(P, "p:sldId")
+    node.setAttribute("xmlns:p", P)
+    node.setAttribute("xmlns:r", R)
+    node.setAttribute("id", str(slide_id))
+    node.setAttributeNS(R, "r:id", rid)
+    return node
+
+
+def _ensure_slide_id_list(dom, root):
+    lists = root.getElementsByTagNameNS(P, "sldIdLst")
+    if lists:
+        return lists[0]
+    prefix = (root.prefix + ":") if root.prefix else ""
+    group = dom.createElementNS(P, prefix + "sldIdLst")
+    root.insertBefore(group, root.getElementsByTagNameNS(P, "sldSz")[0])
+    return group
+
+
+def _insert_section_slide(root, current_ids: list[int], position: int, slide_id: int):
+    sections = root.getElementsByTagNameNS(P14, "section")
+    if not sections:
+        return
+    lists = []
+    members = []
+    for section in sections:
+        groups = section.getElementsByTagNameNS(P14, "sldIdLst")
+        if len(groups) != 1:
+            raise ValueError("セクションの構造が不正です")
+        section_members = list(groups[0].getElementsByTagNameNS(P14, "sldId"))
+        lists.append((groups[0], section_members))
+        members.extend(section_members)
+    if [int(n.getAttribute("id")) for n in members] != current_ids:
+        raise ValueError("セクションとスライド順が一致しません")
+    member = root.ownerDocument.createElementNS(P14, "p14:sldId")
+    member.setAttribute("xmlns:p14", P14)
+    member.setAttribute("id", str(slide_id))
+    remaining = position
+    for group, section_members in lists:
+        if remaining < len(section_members):
+            group.insertBefore(member, section_members[remaining])
+            return
+        remaining -= len(section_members)
+    lists[-1][0].appendChild(member)
+
+
+def insert_slides(
+    deck: Template,
+    parts: dict[str, bytes],
+    specs: list[dict],
+    current_paths: list[str] | None = None,
+    current_ids: list[int] | None = None,
+) -> tuple[list[str], list[int], list[dict]]:
+    """Insert new blank or specified-layout slides at arbitrary 1-based positions."""
+    if not isinstance(specs, list) or not specs:
+        raise ValueError("insert_slides には1件以上の配列を指定してください")
+    paths = list(deck.slide_paths if current_paths is None else current_paths)
+    ids = list(deck.ids if current_ids is None else current_ids)
+    dom = minidom.parseString(parts[PRESENTATION])
+    root = dom.documentElement
+    if root is None:
+        raise ValueError("プレゼンテーションのルートがありません")
+    group = _ensure_slide_id_list(dom, root)
+    rels = ET.fromstring(parts[RELATIONS])
+    used = {rel.attrib["Id"] for rel in rels}
+    types = ET.fromstring(parts[TYPES])
+    reserved = {name.casefold() for name in parts}
+    reserved.update(el.get("PartName", "").lstrip("/").casefold() for el in types)
+    next_id = max([255, *ids])
+    inserted: list[dict] = []
+
+    for item in specs:
+        if type(item) is not dict:
+            raise ValueError("insert_slides の各要素はオブジェクトで指定してください")
+        extra = set(item) - {"position", "layout"}
+        if extra:
+            raise ValueError(f"未対応の項目 {sorted(extra)}")
+        pos = item.get("position")
+        if type(pos) is not int or not 1 <= pos <= len(paths) + 1:
+            raise ValueError(f"挿入位置が範囲外です: {pos}")
+        layout = deck.choose(item.get("layout"))
+        next_id += 1
+        if next_id >= 2147483648:
+            raise ValueError("スライドIDが上限を超えています")
+        slide_path, rid = _create_blank_slide(
+            parts, rels, used, types, reserved, layout
+        )
+        node = _new_slide_id_node(dom, next_id, rid)
+        entries = list(group.getElementsByTagNameNS(P, "sldId"))
+        index = pos - 1
+        if index < len(entries):
+            group.insertBefore(node, entries[index])
+        else:
+            group.appendChild(node)
+        _insert_section_slide(root, ids, index, next_id)
+        paths.insert(index, slide_path)
+        ids.insert(index, next_id)
+        inserted.append({"slide_id": next_id, "layout": layout.index, "path": slide_path})
+
+    parts[PRESENTATION] = dom.toxml(encoding="utf-8")
+    parts[RELATIONS] = opc_xml(rels)
+    parts[TYPES] = opc_xml(types)
+    return paths, ids, inserted
+
+
 def arrange_slides(deck, parts, order):
-    """Use original page numbers. The first occurrence keeps the original slide ID."""
+    """Use original page numbers (and optional new-slide specs). First occurrence keeps ID."""
     pages = list(range(1, len(deck.ids) + 1))
-    if (
-        not isinstance(order, list)
-        or not order
-        or any(type(page) is not int for page in order)
-        or set(order) != set(pages)
-    ):
+    if not isinstance(order, list) or not order:
         raise ValueError("slide_order には元の全ページ番号を1回以上指定してください")
-    if order == pages:
+    int_pages = []
+    has_new = False
+    for entry in order:
+        if type(entry) is int:
+            int_pages.append(entry)
+        elif isinstance(entry, dict):
+            extra = set(entry) - {"new", "layout"}
+            if extra or entry.get("new", True) is not True or not entry:
+                raise ValueError("slide_order の新規スライド指定が不正です")
+            deck.choose(entry.get("layout"))
+            has_new = True
+        else:
+            raise ValueError("slide_order には元の全ページ番号を1回以上指定してください")
+    if set(int_pages) != set(pages):
+        raise ValueError("slide_order には元の全ページ番号を1回以上指定してください")
+    if not has_new and order == pages:
         return deck.slide_paths
 
     dom = minidom.parseString(parts[PRESENTATION])
     root = dom.documentElement
     if root is None:
         raise ValueError("プレゼンテーションのルートがありません")
-    group = root.getElementsByTagNameNS(P, "sldIdLst")[0]
+    group = _ensure_slide_id_list(dom, root)
     entries = list(group.getElementsByTagNameNS(P, "sldId"))
-    copies = _SlideCopies(parts) if len(order) > len(pages) else None
-    next_id = max(255, *deck.ids)
+    need_copy_state = len(int_pages) > len(pages) or has_new
+    copies = _SlideCopies(parts) if need_copy_state else None
+    next_id = max([255, *deck.ids])
     paths = []
     ids = []
     seen = set()
     for page in order:
+        if isinstance(page, dict):
+            assert copies is not None
+            layout = deck.choose(page.get("layout"))
+            next_id += 1
+            if next_id >= 2147483648:
+                raise ValueError("スライドIDが上限を超えています")
+            path, rid = _create_blank_slide(
+                parts, copies.rels, copies.used, copies.types, copies.reserved, layout
+            )
+            entry = _new_slide_id_node(dom, next_id, rid)
+            group.appendChild(entry)
+            paths.append(path)
+            ids.append(next_id)
+            continue
         path = deck.slide_paths[page - 1]
         entry = entries[page - 1]
         if page in seen:

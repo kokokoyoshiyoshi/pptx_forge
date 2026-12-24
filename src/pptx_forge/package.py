@@ -1,5 +1,6 @@
 """Small, self-contained PresentationML package with one blank layout."""
 
+import posixpath
 from xml.etree import ElementTree as ET
 from zipfile import ZIP_DEFLATED, ZipFile
 
@@ -10,7 +11,19 @@ OPC = "http://schemas.openxmlformats.org/package/2006/"
 C = "http://schemas.openxmlformats.org/drawingml/2006/chart"
 CX = "http://schemas.microsoft.com/office/drawing/2014/chartex"
 CX_REL = "http://schemas.microsoft.com/office/2014/relationships/chartEx"
-NS = {"cx": CX, "c": C, "a": A, "p": P, "r": R}
+M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
+A14 = "http://schemas.microsoft.com/office/drawing/2010/main"
+MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+NS = {
+    "cx": CX,
+    "c": C,
+    "a": A,
+    "p": P,
+    "r": R,
+    "m": M,
+    "a14": A14,
+    "mc": MC,
+}
 for prefix, uri in NS.items():
     ET.register_namespace(prefix, uri)
 
@@ -87,6 +100,90 @@ def solid(parent, color):
         add(fill, "a:srgbClr", val=color.lstrip("#"))
 
 
+def _color_map(parent):
+    mapping = {
+        "bg1": "lt1",
+        "tx1": "dk1",
+        "bg2": "lt2",
+        "tx2": "dk2",
+        "hlink": "hlink",
+        "folHlink": "folHlink",
+    }
+    mapping.update({f"accent{i}": f"accent{i}" for i in range(1, 7)})
+    add(parent, "p:clrMap", **mapping)
+
+
+def notes_master():
+    root = ET.Element(f"{{{P}}}notesMaster")
+    tree(root)
+    _color_map(root)
+    return root
+
+
+def notes_slide(text):
+    root = ET.Element(f"{{{P}}}notes")
+    shapes = tree(root)
+    img = add(shapes, "p:sp")
+    nv_img = add(img, "p:nvSpPr")
+    add(nv_img, "p:cNvPr", id=2, name="Slide Image Placeholder 1")
+    add(
+        add(nv_img, "p:cNvSpPr"),
+        "a:spLocks",
+        noGrp=1,
+        noRot=1,
+        noChangeAspect=1,
+    )
+    add(add(nv_img, "p:nvPr"), "p:ph", type="sldImg")
+    add(img, "p:spPr")
+    note = add(shapes, "p:sp")
+    nv_note = add(note, "p:nvSpPr")
+    add(nv_note, "p:cNvPr", id=3, name="Notes Placeholder 2")
+    add(add(nv_note, "p:cNvSpPr"), "a:spLocks", noGrp=1)
+    add(add(nv_note, "p:nvPr"), "p:ph", type="body", idx=1)
+    add(note, "p:spPr")
+    body = add(note, "p:txBody")
+    add(body, "a:bodyPr")
+    add(body, "a:lstStyle")
+    for line in text.split("\n"):
+        para = add(body, "a:p")
+        run = add(para, "a:r")
+        add(run, "a:rPr", lang="ja-JP")
+        add(run, "a:t").text = line
+    add(add(root, "p:clrMapOvr"), "a:masterClrMapping")
+    return root
+
+
+def _template_slide_plan(template, count):
+    existing_types = ET.fromstring(template.parts["[Content_Types].xml"])
+    reserved = {name.casefold() for name in template.parts}
+    reserved.update(
+        el.get("PartName", "").lstrip("/").casefold() for el in existing_types
+    )
+    targets = list(template.slide_paths)
+    number = 0
+    for _ in range(count):
+        while True:
+            number += 1
+            path = f"ppt/slides/slide{number}.xml"
+            rel_path = f"ppt/slides/_rels/slide{number}.xml.rels"
+            if path.casefold() not in reserved and rel_path.casefold() not in reserved:
+                break
+        targets.append(path)
+    notes_master_path = None
+    pres_rels = ET.fromstring(template.parts["ppt/_rels/presentation.xml.rels"])
+    for rel in pres_rels:
+        if rel.get("TargetMode") == "External":
+            continue
+        if rel.get("Type") == R + "/notesMaster":
+            resolved = posixpath.normpath(
+                posixpath.join("ppt", rel.attrib["Target"])
+            ).lstrip("/")
+            if resolved in template.parts:
+                notes_master_path = resolved
+                break
+    return targets, notes_master_path
+
+
 def write_package(stream, size, slides, template=None):
     types = ET.Element("Types", xmlns=OPC + "content-types")
     ET.SubElement(
@@ -96,6 +193,15 @@ def write_package(stream, size, slides, template=None):
         ContentType="application/vnd.openxmlformats-package.relationships+xml",
     )
     ET.SubElement(types, "Default", Extension="xml", ContentType="application/xml")
+
+    has_notes = any(
+        kind == "notesSlide" for _, assets, _ in slides for kind, _, _ in assets
+    )
+    if template is not None:
+        slide_targets, notes_master_path = _template_slide_plan(template, len(slides))
+    else:
+        slide_targets = [f"ppt/slides/slide{k}.xml" for k in range(1, len(slides) + 1)]
+        notes_master_path = "ppt/notesMasters/notesMaster1.xml" if has_notes else None
 
     def xml(path, element):
         archive.writestr(
@@ -114,14 +220,17 @@ def write_package(stream, size, slides, template=None):
 
     def rels(path, entries):
         root = ET.Element("Relationships", xmlns=OPC + "relationships")
-        for i, (kind, target) in enumerate(entries, 1):
-            ET.SubElement(
-                root,
-                "Relationship",
-                Id=f"rId{i}",
-                Type=CX_REL if kind == "chartEx" else R + "/" + kind,
-                Target=target,
-            )
+        for i, entry in enumerate(entries, 1):
+            kind, target = entry[0], entry[1]
+            mode = entry[2] if len(entry) > 2 else None
+            attrs = {
+                "Id": f"rId{i}",
+                "Type": CX_REL if kind == "chartEx" else R + "/" + kind,
+                "Target": target,
+            }
+            if mode is not None:
+                attrs["TargetMode"] = mode
+            ET.SubElement(root, "Relationship", **attrs)
         xml(path + ".rels", root)
 
     def ref(parent, tag, rid, **attrs):
@@ -138,12 +247,12 @@ def write_package(stream, size, slides, template=None):
             slide_path,
             "application/vnd.openxmlformats-officedocument.presentationml.slide+xml",
         )
-        references = [("slideLayout", layout)]
+        references: list[tuple[str, str, str | None]] = [("slideLayout", layout, None)]
         for j, (kind, content, payload) in enumerate(assets, 1):
             key = f"{i}_{j}"
             if kind in ("chart", "chartEx"):
                 while any(
-                    name in reserved
+                    name.casefold() in reserved
                     for name in (
                         f"ppt/charts/chart{key}.xml",
                         f"ppt/charts/_rels/chart{key}.xml.rels",
@@ -153,6 +262,12 @@ def write_package(stream, size, slides, template=None):
                     key += "x"
                 target = f"charts/chart{key}.xml"
                 book = f"embeddings/data{key}.xlsx"
+                for name in (
+                    "ppt/" + target,
+                    f"ppt/charts/_rels/chart{key}.xml.rels",
+                    "ppt/" + book,
+                ):
+                    reserved.add(name.casefold())
                 xml("ppt/" + target, content)
                 override(
                     target,
@@ -166,13 +281,54 @@ def write_package(stream, size, slides, template=None):
                 )
                 archive.writestr("ppt/" + book, payload)
                 rels(f"ppt/charts/_rels/chart{key}.xml", [("package", "../" + book)])
-            else:
-                while f"ppt/media/image{key}.{content}" in reserved:
+                references.append((kind, "../" + target, None))
+            elif kind == "image":
+                while f"ppt/media/image{key}.{content}".casefold() in reserved:
                     key += "x"
                 target = f"media/image{key}.{content}"
+                reserved.add(("ppt/" + target).casefold())
                 override(target, "image/" + content)
                 archive.writestr("ppt/" + target, payload)
-            references.append((kind, "../" + target))
+                references.append((kind, "../" + target, None))
+            elif kind == "hyperlink":
+                references.append(("hyperlink", content, payload or "External"))
+            elif kind == "slide":
+                target_slide = slide_targets[content - 1]
+                references.append(
+                    ("slide", posixpath.relpath(target_slide, "ppt/slides"), None)
+                )
+            elif kind == "notesSlide":
+                nkey = str(i)
+                while any(
+                    name.casefold() in reserved
+                    for name in (
+                        f"ppt/notesSlides/notesSlide{nkey}.xml",
+                        f"ppt/notesSlides/_rels/notesSlide{nkey}.xml.rels",
+                    )
+                ):
+                    nkey += "x"
+                target = f"notesSlides/notesSlide{nkey}.xml"
+                reserved.add(("ppt/" + target).casefold())
+                reserved.add(
+                    f"ppt/notesSlides/_rels/notesSlide{nkey}.xml.rels".casefold()
+                )
+                xml("ppt/" + target, notes_slide(content))
+                override(
+                    target,
+                    "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml",
+                )
+                note_rels = [("slide", f"../slides/slide{i}.xml")]
+                if notes_master_path is not None:
+                    note_rels.append(
+                        (
+                            "notesMaster",
+                            posixpath.relpath(notes_master_path, "ppt/notesSlides"),
+                        )
+                    )
+                rels(f"ppt/notesSlides/_rels/notesSlide{nkey}.xml", note_rels)
+                references.append(("notesSlide", "../" + target, None))
+            else:
+                raise ValueError(f"未対応のアセット種別: {kind}")
         rels(f"ppt/slides/_rels/slide{i}.xml", references)
 
     with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
@@ -183,16 +339,7 @@ def write_package(stream, size, slides, template=None):
         part("theme/theme1.xml", "theme", theme())
         master = ET.Element(f"{{{P}}}sldMaster")
         tree(master)
-        mapping = {
-            "bg1": "lt1",
-            "tx1": "dk1",
-            "bg2": "lt2",
-            "tx2": "dk2",
-            "hlink": "hlink",
-            "folHlink": "folHlink",
-        }
-        mapping.update({f"accent{i}": f"accent{i}" for i in range(1, 7)})
-        add(master, "p:clrMap", **mapping)
+        _color_map(master)
         ref(add(master, "p:sldLayoutIdLst"), "sldLayoutId", 1, id=2147483649)
         part("slideMasters/slideMaster1.xml", "slideMaster", master)
         rels(
@@ -212,11 +359,19 @@ def write_package(stream, size, slides, template=None):
 
         deck = ET.Element(f"{{{P}}}presentation")
         ref(add(deck, "p:sldMasterIdLst"), "sldMasterId", 1, id=2147483648)
-        ids = add(deck, "p:sldIdLst")
         links = [("slideMaster", "slideMasters/slideMaster1.xml")]
+        if has_notes:
+            part("notesMasters/notesMaster1.xml", "notesMaster", notes_master())
+            rels(
+                "ppt/notesMasters/_rels/notesMaster1.xml",
+                [("theme", "../theme/theme1.xml")],
+            )
+            links.append(("notesMaster", "notesMasters/notesMaster1.xml"))
+            ref(add(deck, "p:notesMasterIdLst"), "notesMasterId", len(links))
+        ids = add(deck, "p:sldIdLst")
         for i, (slide, assets, _) in enumerate(slides, 1):
-            ref(ids, "sldId", i + 1, id=255 + i)
             links.append(("slide", f"slides/slide{i}.xml"))
+            ref(ids, "sldId", len(links), id=255 + i)
             write_slide(
                 i, slide, assets, "../slideLayouts/slideLayout1.xml", types, set()
             )

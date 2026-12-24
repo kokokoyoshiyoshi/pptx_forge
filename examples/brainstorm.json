@@ -1,0 +1,140 @@
+{
+  "version": 1,
+  "unit": "mm",
+  "aspect": "16:9",
+  "slides": [
+    {
+      "objects": [
+        {
+          "type": "textbox",
+          "id": "title1",
+          "box": [15, 9, 308, 18],
+          "text": "改善アイデアの優先度マトリクス（議論用）",
+          "role": "title",
+          "font_pt": 26,
+          "bold": true,
+          "align": "left"
+        },
+        {
+          "type": "matrix",
+          "id": "priority",
+          "box": [15, 34, 308, 140],
+          "font_pt": 14,
+          "x_axis": {"low": "着手コスト大", "label": "実現容易性", "high": "着手コスト小"},
+          "y_axis": {"high": "効果大", "label": "事業効果", "low": "効果小"},
+          "quadrants": [
+            {
+              "title": "中長期で検討",
+              "fill": "blue",
+              "items": ["基幹APIの刷新", "自動評価基盤の構築"]
+            },
+            {
+              "title": "最優先で検証",
+              "fill": "green",
+              "items": ["入力チェック自動化", "定例テンプレ共有"],
+              "blank_slots": 1
+            },
+            {
+              "title": "保留・見送り候補",
+              "fill": "gray",
+              "items": ["旧形式の個別対応"]
+            },
+            {
+              "title": "余裕時に着手",
+              "fill": "yellow",
+              "items": ["用語集の整理", "FAQの追記"]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "objects": [
+        {
+          "type": "textbox",
+          "id": "title2",
+          "box": [15, 9, 308, 18],
+          "text": "会議ブレスト用 付箋ボード（追記枠あり）",
+          "role": "title",
+          "font_pt": 26,
+          "bold": true,
+          "align": "left"
+        },
+        {
+          "type": "sticky_grid",
+          "id": "ideas",
+          "box": [15, 34, 308, 140],
+          "font_pt": 14,
+          "columns": 4,
+          "categories": {
+            "課題": "pink",
+            "仮説": "yellow",
+            "検証案": "blue"
+          },
+          "items": [
+            {"text": "レビュー戻りが後半に集中", "category": "課題"},
+            {"text": "部門間で用語定義が揺れる", "category": "課題"},
+            {"text": "初期の骨格合意で手戻り減", "category": "仮説"},
+            {"text": "追記枠があると議論が活発", "category": "仮説"},
+            {"text": "次回定例で2案比較を試行", "category": "検証案"},
+            {"text": "会議後に差分抽出を検証", "category": "検証案"}
+          ],
+          "blank_slots": 2
+        }
+      ]
+    },
+    {
+      "objects": [
+        {
+          "type": "textbox",
+          "id": "title3",
+          "box": [15, 9, 308, 18],
+          "text": "部門別ワークフロー（スイムレーン）",
+          "role": "title",
+          "font_pt": 26,
+          "bold": true,
+          "align": "left"
+        },
+        {
+          "type": "swimlane",
+          "id": "workflow",
+          "box": [15, 34, 308, 140],
+          "font_pt": 14,
+          "lanes": [
+            {
+              "title": "企画",
+              "fill": "yellow",
+              "steps": [
+                {"id": "kickoff", "title": "論点整理", "column": 1},
+                {"id": "review", "title": "方針合意", "column": 4}
+              ]
+            },
+            {
+              "title": "開発",
+              "fill": "blue",
+              "steps": [
+                {"id": "proto", "title": "試作作成", "column": 2},
+                {"id": "verify", "title": "性能検証", "column": 3}
+              ]
+            },
+            {
+              "title": "運用",
+              "fill": "green",
+              "steps": [
+                {"id": "pilot", "title": "現場試行", "column": 3},
+                {"id": "rollout", "title": "展開準備", "column": 4}
+              ]
+            }
+          ],
+          "flows": [
+            {"from": "kickoff", "to": "proto"},
+            {"from": "proto", "to": "verify"},
+            {"from": "verify", "to": "pilot"},
+            {"from": "verify", "to": "review"},
+            {"from": "pilot", "to": "rollout"}
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -3,11 +3,14 @@
 import math
 from xml.etree import ElementTree as ET
 
+from .chem import parse_chem_runs
 from .data import column, workbook
 from .package import CX, C, R, add, solid
 
 
 def numeric(value):
+    if type(value) not in (int, float, str):
+        raise ValueError(f"数値が必要です: {value!r}")
     try:
         n = float(value)
     except (ValueError, OverflowError) as exc:
@@ -46,10 +49,68 @@ CLASSIC = (
         for suffix in ("", "_3d")
     }
 )
+SCATTER_STYLES = {
+    "marker": ("marker", False, True, False),
+    "line": ("line", True, False, False),
+    "line_marker": ("lineMarker", True, True, False),
+    "smooth": ("smooth", True, False, True),
+    "smooth_marker": ("smoothMarker", True, True, True),
+}
+DASH_STYLES = {
+    "solid": "solid",
+    "dash": "dash",
+    "dot": "dot",
+    "dash_dot": "dashDot",
+    "lg_dash": "lgDash",
+}
 SCALES = {
     f"{axis}_{key}" for axis in ("x", "y", "right") for key in ("min", "max", "major")
 }
-OPTIONS = SCALES | {"series", "data_labels", "bin_count", "bin_size", "subtotals"}
+OPTIONS = SCALES | {
+    "series",
+    "data_labels",
+    "bin_count",
+    "bin_size",
+    "subtotals",
+    "scatter_style",
+    "line_pt",
+    "dash",
+}
+
+
+def _scatter_style(value):
+    if not isinstance(value, str) or value not in SCATTER_STYLES:
+        raise ValueError(
+            "scatter_style / style は marker、line、line_marker、smooth、smooth_marker のいずれかです"
+        )
+    return value
+
+
+def _line_pt(value):
+    if (
+        type(value) not in (int, float)
+        or not math.isfinite(float(value))
+        or not (0 < value <= 100)
+    ):
+        raise ValueError("line_pt は 0 より大きく 100 以下の有限数値です")
+    return float(value)
+
+
+def _dash(value):
+    if not isinstance(value, str) or value not in DASH_STYLES:
+        raise ValueError("dash は solid、dash、dot、dash_dot、lg_dash のいずれかです")
+    return value
+
+
+def _chart_scatter_style(styles):
+    unique = set(styles)
+    if len(unique) == 1:
+        return SCATTER_STYLES[next(iter(unique))][0]
+    if any(SCATTER_STYLES[s][3] for s in unique):
+        return "smoothMarker"
+    if any(SCATTER_STYLES[s][1] for s in unique):
+        return "lineMarker"
+    return "marker"
 
 
 def check_options(obj, kind):
@@ -60,8 +121,18 @@ def check_options(obj, kind):
         raise ValueError("割合ラベルは円・ドーナツ専用です")
     if labels and kind in SURFACE:
         raise ValueError("等高線・曲面にデータラベルは指定できません")
-    if kind != "combo" and {"series", "line_series", "right_title"} & obj.keys():
-        raise ValueError("series、line_series、right_title は combo 専用です")
+    if kind != "combo" and {"line_series", "right_title"} & obj.keys():
+        raise ValueError("line_series、right_title は combo 専用です")
+    if "series" in obj and kind not in ("combo", "scatter"):
+        raise ValueError("series は combo または scatter 専用です")
+    if kind != "scatter" and {"scatter_style", "line_pt", "dash"} & obj.keys():
+        raise ValueError("scatter_style、line_pt、dash は scatter 専用です")
+    if "scatter_style" in obj:
+        _scatter_style(obj["scatter_style"])
+    if "line_pt" in obj:
+        _line_pt(obj["line_pt"])
+    if "dash" in obj:
+        _dash(obj["dash"])
     if kind != "histogram" and {"bin_size", "bin_count"} & obj.keys():
         raise ValueError("bin_size、bin_count は histogram 専用です")
     if kind != "waterfall" and "subtotals" in obj:
@@ -69,6 +140,10 @@ def check_options(obj, kind):
     no_axes = kind in ROUND | {"treemap", "sunburst"}
     if no_axes and {"x_title", "y_title", "log_y"} & obj.keys():
         raise ValueError("軸のないグラフです")
+    if kind in EXTENDED and any(
+        isinstance(obj.get(k), dict) for k in ("x_title", "y_title", "right_title")
+    ):
+        raise ValueError("拡張グラフの軸名には chem を指定できません")
     for key in SCALES & obj.keys():
         axis, opt = key.split("_")
         v = obj[key]
@@ -131,12 +206,186 @@ def groups(obj, names):
     return result
 
 
-def chart_part(obj, rows):
+def _prepare_scatter_series(obj, series_rows, palette):
+    specs = obj.get("series")
+    if not isinstance(specs, list) or not specs or len(specs) != len(series_rows):
+        raise ValueError("scatter の series は1件以上の配列です")
+    default_style = _scatter_style(obj.get("scatter_style", "marker"))
+    default_line_pt = _line_pt(obj.get("line_pt", 2.5))
+    default_dash = _dash(obj.get("dash", "solid"))
+    entries = []
+    seen_names = set()
+    col_cursor = 1
+    max_points = 0
+    for i, (spec, raw_rows) in enumerate(zip(specs, series_rows)):
+        if not 2 <= len(raw_rows) <= 1048576:
+            raise ValueError("各系列には見出しと1〜1,048,575行のデータが必要です")
+        header = raw_rows[0]
+        if "error_y" in spec:
+            err_name = spec["error_y"]
+            if not isinstance(err_name, str) or err_name not in header:
+                raise ValueError("error_y は系列内の誤差列名を指定してください")
+            if len(header) != 3:
+                raise ValueError("error_y 指定時は X、Y、誤差の3列が必要です")
+            err_idx = header.index(err_name)
+            xy_indices = [idx for idx in range(3) if idx != err_idx]
+            x_idx, y_idx = xy_indices[0], xy_indices[1]
+        else:
+            if len(header) != 2:
+                raise ValueError("scatter の各系列は X、Y の2列が必要です")
+            x_idx, y_idx, err_idx = 0, 1, None
+        if "name" in spec:
+            name = spec["name"]
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("系列名は空にできません")
+        else:
+            name = str(header[y_idx])
+            if not name.strip():
+                raise ValueError("系列名は空にできません")
+        if name in seen_names:
+            raise ValueError(f"系列名が重複しています: {name}")
+        seen_names.add(name)
+        style = _scatter_style(spec["style"]) if "style" in spec else default_style
+        line_pt = _line_pt(spec["line_pt"]) if "line_pt" in spec else default_line_pt
+        dash = _dash(spec["dash"]) if "dash" in spec else default_dash
+        color = (
+            spec["color"].lstrip("#")
+            if "color" in spec
+            else palette[i % len(palette)]
+        )
+        xs = []
+        ys = []
+        errs = [] if err_idx is not None else None
+        for row in raw_rows[1:]:
+            x_val = numeric(row[x_idx])
+            y_val = numeric(row[y_idx])
+            if obj.get("log_y") and y_val <= 0:
+                raise ValueError("対数軸には正の値が必要です")
+            xs.append(x_val)
+            ys.append(y_val)
+            if err_idx is not None:
+                assert errs is not None
+                e_val = numeric(row[err_idx])
+                if e_val < 0:
+                    raise ValueError("誤差は非負の値を指定してください")
+                errs.append(e_val)
+        x_col = col_cursor
+        y_col = col_cursor + 1
+        err_col = col_cursor + 2 if err_idx is not None else None
+        col_cursor += 3 if err_idx is not None else 2
+        max_points = max(max_points, len(xs))
+        entries.append(
+            {
+                "name": name,
+                "x_header": str(header[x_idx]),
+                "err_header": str(header[err_idx]) if err_idx is not None else None,
+                "tx_col": y_col,
+                "x_col": x_col,
+                "y_col": y_col,
+                "err_col": err_col,
+                "xs": xs,
+                "ys": ys,
+                "err": errs,
+                "style": style,
+                "color": color,
+                "line_pt": line_pt,
+                "dash": dash,
+            }
+        )
+    if col_cursor - 1 > 256:
+        raise ValueError("グラフの合計列数は256列以下にしてください")
+    sheet_header = []
+    for entry in entries:
+        sheet_header.extend([entry["x_header"], entry["name"]])
+        if entry["err"] is not None:
+            sheet_header.append(entry["err_header"])
+    sheet_rows = [sheet_header]
+    for r in range(max_points):
+        row = []
+        for entry in entries:
+            if r < len(entry["xs"]):
+                row.extend([entry["xs"][r], entry["ys"][r]])
+                if entry["err"] is not None:
+                    row.append(entry["err"][r])
+            else:
+                row.extend([None, None])
+                if entry["err"] is not None:
+                    row.append(None)
+        sheet_rows.append(row)
+    return entries, sheet_rows
+
+
+def _add_scatter_plot(plot, entries, labels):
+    series = add(plot, "c:scatterChart")
+    add(
+        series,
+        "c:scatterStyle",
+        val=_chart_scatter_style([entry["style"] for entry in entries]),
+    )
+    for i, entry in enumerate(entries):
+        _, has_line, has_marker, is_smooth = SCATTER_STYLES[entry["style"]]
+        ser = add(series, "c:ser")
+        add(ser, "c:idx", val=i)
+        add(ser, "c:order", val=i)
+        reference(
+            add(ser, "c:tx"), entry["tx_col"], [entry["name"]], text=True, title=True
+        )
+        props = add(ser, "c:spPr")
+        if has_line:
+            ln = add(props, "a:ln", w=round(entry["line_pt"] * 12700))
+            solid(ln, entry["color"])
+            add(ln, "a:prstDash", val=DASH_STYLES[entry["dash"]])
+        else:
+            add(add(props, "a:ln"), "a:noFill")
+        marker = add(ser, "c:marker")
+        if has_marker:
+            add(marker, "c:symbol", val=("circle", "square", "diamond")[i % 3])
+            add(marker, "c:size", val=8)
+            solid(add(marker, "c:spPr"), entry["color"])
+        else:
+            add(marker, "c:symbol", val="none")
+        if entry["err"] is not None:
+            if min(entry["err"]) < 0:
+                raise ValueError("誤差は非負の値を指定してください")
+            err = add(ser, "c:errBars")
+            add(err, "c:errDir", val="y")
+            add(err, "c:errBarType", val="both")
+            add(err, "c:errValType", val="cust")
+            for direction in ("plus", "minus"):
+                reference(add(err, "c:" + direction), entry["err_col"], entry["err"])
+        reference(add(ser, "c:xVal"), entry["x_col"], entry["xs"])
+        reference(add(ser, "c:yVal"), entry["y_col"], entry["ys"])
+        add(ser, "c:smooth", val=int(is_smooth))
+    if labels:
+        dl = add(series, "c:dLbls")
+        add(dl, "c:showVal", val=int(labels != "percent"))
+    for axis_id in (1, 2):
+        add(series, "c:axId", val=axis_id)
+
+
+def _finalize_chart(root, chart, obj):
+    if obj.get("legend") != "none":
+        legend = add(chart, "c:legend")
+        add(legend, "c:legendPos", val=obj.get("legend", "b"))
+        add(legend, "c:overlay", val=0)
+    add(chart, "c:plotVisOnly", val=1)
+    tx = add(root, "c:txPr")
+    add(tx, "a:bodyPr")
+    add(tx, "a:lstStyle")
+    defaults = add(
+        add(add(tx, "a:p"), "a:pPr"), "a:defRPr", sz=round(obj.get("font_pt", 16) * 100)
+    )
+    for script in ("latin", "ea"):
+        add(defaults, "a:" + script, typeface=obj.get("font", "Meiryo UI"))
+    external = add(root, "c:externalData")
+    external.set(f"{{{R}}}id", "rId1")
+    add(external, "c:autoUpdate", val=0)
+
+
+def chart_part(obj, rows=None, *, series_rows=None):
     kind = obj.get("kind", "line")
     if not isinstance(kind, str) or kind not in CLASSIC | EXTENDED.keys():
         raise ValueError(f"未対応のグラフ種類 {kind}")
-    if not 2 <= len(rows) <= 1048576 or not 2 <= len(rows[0]) <= 256:
-        raise ValueError("グラフには見出し、データ行、X列と1〜255系列が必要です")
     check_options(obj, kind)
     palette = [
         c.lstrip("#")
@@ -144,6 +393,21 @@ def chart_part(obj, rows):
             "colors", ["15599C", "008478", "C86337", "775799", "4C768A", "DBAA29"]
         )
     ]
+    if series_rows is not None:
+        if kind != "scatter":
+            raise ValueError("series 配列は scatter 専用です")
+        entries, sheet_rows = _prepare_scatter_series(obj, series_rows, palette)
+        root = ET.Element(f"{{{C}}}chartSpace")
+        add(root, "c:lang", val="ja-JP")
+        chart = add(root, "c:chart")
+        add(chart, "c:autoTitleDeleted", val=1)
+        plot = add(chart, "c:plotArea")
+        _add_scatter_plot(plot, entries, obj.get("data_labels"))
+        add_axes(plot, obj, True, False)
+        _finalize_chart(root, chart, obj)
+        return root, workbook(sheet_rows)
+    if rows is None or not 2 <= len(rows) <= 1048576 or not 2 <= len(rows[0]) <= 256:
+        raise ValueError("グラフには見出し、データ行、X列と1〜255系列が必要です")
     hierarchy = kind in ("treemap", "sunburst")
     data = [rows[0]]
     for i, row in enumerate(rows[1:], 2):
@@ -216,20 +480,49 @@ def chart_part(obj, rows):
         add(view, "c:rotY", val=0 if kind == "contour" else 20)
         add(view, "c:rAngAx", val=1)
     plot = add(chart, "c:plotArea")
-    offset = 0
-    for (family, right), group in plots.items():
-        add_plot(
-            plot,
-            family,
-            data,
-            group,
-            errors,
-            palette,
-            offset,
-            right,
-            obj.get("data_labels"),
-        )
-        offset += len(group)
+    if kind == "scatter":
+        style = _scatter_style(obj.get("scatter_style", "marker"))
+        line_pt = _line_pt(obj.get("line_pt", 2.5))
+        dash = _dash(obj.get("dash", "solid"))
+        xs = [r[0] for r in data[1:]]
+        entries = []
+        for i, name in enumerate(names):
+            index = data[0].index(name)
+            err_index = data[0].index(errors[name]) if name in errors else None
+            entries.append(
+                {
+                    "name": name,
+                    "tx_col": index + 1,
+                    "x_col": 1,
+                    "y_col": index + 1,
+                    "err_col": err_index + 1 if err_index is not None else None,
+                    "xs": xs,
+                    "ys": [r[index] for r in data[1:]],
+                    "err": [r[err_index] for r in data[1:]]
+                    if err_index is not None
+                    else None,
+                    "style": style,
+                    "color": palette[i % len(palette)],
+                    "line_pt": line_pt,
+                    "dash": dash,
+                }
+            )
+        _add_scatter_plot(plot, entries, obj.get("data_labels"))
+    else:
+        offset = 0
+        for (family, right), group in plots.items():
+            add_plot(
+                plot,
+                family,
+                data,
+                group,
+                errors,
+                palette,
+                offset,
+                right,
+                obj.get("data_labels"),
+            )
+            offset += len(group)
     if kind not in ROUND:
         add_axes(plot, obj, kind in XY, kind.removesuffix("_3d").endswith("bar"))
         if any(right for _, right in plots):
@@ -240,22 +533,7 @@ def chart_part(obj, rows):
             add(add(axis, "c:scaling"), "c:orientation", val="minMax")
             add(axis, "c:axPos", val="b")
             add(axis, "c:crossAx", val=2)
-    if obj.get("legend") != "none":
-        legend = add(chart, "c:legend")
-        add(legend, "c:legendPos", val=obj.get("legend", "b"))
-        add(legend, "c:overlay", val=0)
-    add(chart, "c:plotVisOnly", val=1)
-    tx = add(root, "c:txPr")
-    add(tx, "a:bodyPr")
-    add(tx, "a:lstStyle")
-    defaults = add(
-        add(add(tx, "a:p"), "a:pPr"), "a:defRPr", sz=round(obj.get("font_pt", 16) * 100)
-    )
-    for script in ("latin", "ea"):
-        add(defaults, "a:" + script, typeface=obj.get("font", "Meiryo UI"))
-    external = add(root, "c:externalData")
-    external.set(f"{{{R}}}id", "rId1")
-    add(external, "c:autoUpdate", val=0)
+    _finalize_chart(root, chart, obj)
     return root, workbook(data)
 
 
@@ -400,7 +678,21 @@ def add_axes(plot, obj, scatter, horizontal, secondary=False):
             rich = add(add(add(axis, "c:title"), "c:tx"), "c:rich")
             add(rich, "a:bodyPr")
             add(rich, "a:lstStyle")
-            add(add(add(rich, "a:p"), "a:r"), "a:t").text = title
+            para = add(rich, "a:p")
+            if isinstance(title, dict):
+                for part in parse_chem_runs(title["chem"]):
+                    run = add(para, "a:r")
+                    attrs: dict[str, object] = {"lang": "ja-JP"}
+                    if part.get("script") == "super":
+                        attrs["baseline"] = "30000"
+                    elif part.get("script") == "sub":
+                        attrs["baseline"] = "-25000"
+                    if part.get("italic"):
+                        attrs["i"] = 1
+                    add(run, "a:rPr", **attrs)
+                    add(run, "a:t").text = str(part["text"])
+            else:
+                add(add(para, "a:r"), "a:t").text = title
         add(axis, "c:tickLblPos", val="nextTo")
         add(axis, "c:crossAx", val=3 - axis_id + (2 if secondary else 0))
         add(axis, "c:crosses", val="max" if secondary and value else "autoZero")

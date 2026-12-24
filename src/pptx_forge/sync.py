@@ -4,17 +4,20 @@ import json
 from collections import Counter
 from hashlib import sha256
 from xml.dom import minidom
+from xml.etree import ElementTree as ET
 from xml.parsers.expat import ExpatError
 
 from .chart_edit import read_chart, text_content
 from .data import column
 from .drawing import TRACKING, require
 from .package import CX, A, C, P
-from .template import Template
+from .template import Template, _relationships, _rels_path
 
 EMU = 36000
+COMMENT_EIGHTH_PT_MM = 127 / 2880
 IDENTITY = ((1.0, 0.0), (1.0, 0.0))
 KINDS = {"sp", "pic", "cxnSp", "graphicFrame", "grpSp"}
+_COMMENT_REL_SUFFIXES = ("/comments", "/comment", "/threadedComment")
 
 
 def elements(node):
@@ -112,6 +115,26 @@ def table_cells(node):
     }
 
 
+def _rotated_connector_edges(xf, axes):
+    """Compute slide-space start/end edges for 90-degree rotated connectors."""
+    box = bounds(xf)
+    if axes is None or not box or int(attr(xf, "rot") or 0) != 5400000:
+        return None
+    (ox, w), (oy, h) = box
+    fh = attr(xf, "flipH") in ("true", "1")
+    fv = attr(xf, "flipV") in ("true", "1")
+    mx, my = ox + w / 2, oy + h / 2
+    dx = h / 2 if fv else -h / 2
+    dy = w / 2 if fh else -w / 2
+    sx_local, sy_local = mx - dx, my + dy
+    ex_local, ey_local = mx + dx, my - dy
+    (scale_x, off_x), (scale_y, off_y) = axes
+    return [
+        (off_x + scale_x * sx_local, off_x + scale_x * ex_local),
+        (off_y + scale_y * sy_local, off_y + scale_y * ey_local),
+    ]
+
+
 def describe(node, meta, axes):
     kind = node.localName
     tags = meta.getElementsByTagNameNS(TRACKING, "identity")
@@ -135,6 +158,8 @@ def describe(node, meta, axes):
             record["connections"] = links
     xf = transform(node)
     edges, inner = geometry(xf, axes)
+    if edges is None and kind == "cxnSp":
+        edges = _rotated_connector_edges(xf, axes)
     if edges:
         record["box_mm"] = [
             round(x / EMU, 7)
@@ -220,7 +245,115 @@ class Slide:
                 self.warnings.append("追跡IDなし、対応要確認: " + obj["name"])
 
 
+def _local_name(tag: str) -> str:
+    return tag.rsplit("}", 1)[-1]
+
+
+def _load_comment_authors(parts: dict[str, bytes]) -> dict[str, str]:
+    authors: dict[str, str] = {}
+    lookup = {name.casefold(): name for name in parts}
+    for candidate in ("ppt/commentauthors.xml", "ppt/authors.xml"):
+        part_name = lookup.get(candidate)
+        if not part_name:
+            continue
+        try:
+            root = ET.fromstring(parts[part_name])
+        except ET.ParseError:
+            continue
+        for el in root.iter():
+            if _local_name(el.tag) in ("cmAuthor", "author"):
+                aid = el.get("id")
+                name = el.get("name") or el.get("initials") or el.get("userId")
+                if aid is not None and name:
+                    authors[aid] = name
+    return authors
+
+
+def _parse_comment_part(raw: bytes, authors: dict[str, str]) -> list[dict]:
+    root = ET.fromstring(raw)
+    entries: list[dict] = []
+    for el in root.iter():
+        if _local_name(el.tag) != "cm":
+            continue
+        is_classic = el.tag.startswith(f"{{{P}}}")
+        author_id = el.get("authorId")
+        author = authors.get(author_id, author_id) if author_id is not None else None
+        dt = el.get("dt") or el.get("created")
+        idx = el.get("idx") or el.get("id")
+        pos = None
+        pos_mm = None
+        text_chunks: list[str] = []
+        for sub in el:
+            sub_name = _local_name(sub.tag)
+            if sub_name == "pos":
+                raw_x, raw_y = sub.get("x"), sub.get("y")
+                if raw_x is not None and raw_y is not None:
+                    try:
+                        ix, iy = int(raw_x), int(raw_y)
+                    except ValueError:
+                        pass
+                    else:
+                        pos = [ix, iy]
+                        if is_classic:
+                            pos_mm = [
+                                round(ix * COMMENT_EIGHTH_PT_MM, 4),
+                                round(iy * COMMENT_EIGHTH_PT_MM, 4),
+                            ]
+                        else:
+                            pos_mm = [round(ix / EMU, 4), round(iy / EMU, 4)]
+            elif sub_name == "text":
+                text_chunks.append("".join(sub.itertext()))
+            elif sub_name == "txBody":
+                paras: list[str] = []
+                for p_el in sub.findall(f"{{{A}}}p"):
+                    run_parts: list[str] = []
+                    for item in p_el:
+                        iname = _local_name(item.tag)
+                        if iname == "br":
+                            run_parts.append("\n")
+                        elif iname in ("r", "fld"):
+                            for t_el in item.findall(f"{{{A}}}t"):
+                                if t_el.text:
+                                    run_parts.append(t_el.text)
+                    paras.append("".join(run_parts))
+                text_chunks.append("\n".join(paras))
+        entries.append(
+            {
+                "author": author,
+                "author_id": author_id,
+                "date": dt,
+                "index": idx,
+                "text": "".join(text_chunks),
+                "pos": pos,
+                "pos_mm": pos_mm,
+            }
+        )
+    return entries
+
+
+def _slide_comments(deck, slide_path: str, authors: dict[str, str], warnings: list[str]) -> list[dict]:
+    rel_path = _rels_path(slide_path)
+    if rel_path not in deck.parts:
+        return []
+    try:
+        rels = _relationships(deck.parts, slide_path)
+    except (ET.ParseError, KeyError):
+        return []
+    comments: list[dict] = []
+    for rel_type, target in rels.values():
+        if not any(rel_type.endswith(suffix) for suffix in _COMMENT_REL_SUFFIXES):
+            continue
+        if target not in deck.parts:
+            continue
+        try:
+            comments.extend(_parse_comment_part(deck.parts[target], authors))
+        except ET.ParseError as exc:
+            warnings.append(f"コメント読み込み失敗: {target} ({exc})")
+    return comments
+
+
 def inventory(deck) -> dict:
+    authors = _load_comment_authors(deck.parts)
     pages = []
     for sid, path in zip(deck.ids, deck.slide_paths):
         slide = Slide(deck.parts[path])
@@ -238,10 +371,12 @@ def inventory(deck) -> dict:
                     obj["chart_cells"] = read_chart(deck.parts, path, node).values
                 except ValueError as exc:
                     slide.warnings.append(f"{obj['name']}: グラフは保持のみ ({exc})")
+        comments = _slide_comments(deck, path, authors, slide.warnings)
         pages.append(
             {
                 "slide_id": sid,
                 "objects": [o for o, _, _ in slide.items],
+                "comments": comments,
                 "warnings": slide.warnings,
             }
         )
@@ -251,6 +386,44 @@ def inventory(deck) -> dict:
         "size_mm": [s / EMU for s in deck.size],
         "slides": pages,
     }
+
+
+def _comment_map(comments: list[dict]) -> dict[tuple, dict]:
+    counts: Counter[tuple] = Counter()
+    mapped: dict[tuple, dict] = {}
+    for comment in comments:
+        if comment.get("index") is not None:
+            base: tuple = ("idx", comment.get("author_id"), comment.get("index"))
+        else:
+            pos = comment.get("pos")
+            base = (
+                "val",
+                comment.get("author"),
+                comment.get("date"),
+                comment.get("text"),
+                tuple(pos) if isinstance(pos, list) else None,
+            )
+        ordinal = counts[base]
+        counts[base] += 1
+        mapped[(base, ordinal)] = comment
+    return mapped
+
+
+def _added_object_details(obj: dict) -> dict:
+    details: dict = {
+        "name": obj["name"],
+        "shape_id": obj["shape_id"],
+        "type": obj["type"],
+    }
+    if obj.get("id") is not None:
+        details["id"] = obj["id"]
+    if obj.get("role") is not None:
+        details["role"] = obj["role"]
+    if "text" in obj:
+        details["text"] = obj["text"]
+    if "box_mm" in obj:
+        details["box_mm"] = obj["box_mm"]
+    return details
 
 
 def diff(before, after):
@@ -271,14 +444,12 @@ def diff(before, after):
             entry = {"slide_id": sid, "key": k}
             if k in blocked:
                 changes.append(dict(entry, field="conflict"))
-            elif k not in a or k not in b:
+            elif k not in a:
                 changes.append(
-                    dict(
-                        entry,
-                        field="added" if k in b else "removed",
-                        name=(b.get(k) or a[k])["name"],
-                    )
+                    dict(entry, field="added", **_added_object_details(b[k]))
                 )
+            elif k not in b:
+                changes.append(dict(entry, field="removed", name=a[k]["name"]))
             else:
                 delta = {
                     f: [a[k].get(f), b[k].get(f)]
@@ -289,7 +460,62 @@ def diff(before, after):
                     changes.append(dict(entry, field="changed", changes=delta))
         if [k for k in a if k in b] != [k for k in b if k in a]:
             changes.append({"slide_id": sid, "field": "object_order"})
+        old_comments = old[sid].get("comments", [])
+        new_comments = new[sid].get("comments", [])
+        if old_comments != new_comments:
+            ca, cb = _comment_map(old_comments), _comment_map(new_comments)
+            for ck in dict.fromkeys([*ca, *cb]):
+                if ck not in ca:
+                    changes.append(
+                        {"slide_id": sid, "field": "comment_added", "comment": cb[ck]}
+                    )
+                elif ck not in cb:
+                    changes.append(
+                        {"slide_id": sid, "field": "comment_removed", "comment": ca[ck]}
+                    )
+                elif ca[ck] != cb[ck]:
+                    changes.append(
+                        {
+                            "slide_id": sid,
+                            "field": "comment_changed",
+                            "before": ca[ck],
+                            "after": cb[ck],
+                        }
+                    )
+    for sid in sorted(new.keys() - old.keys()):
+        for comment in new[sid].get("comments", []):
+            changes.append(
+                {"slide_id": sid, "field": "comment_added", "comment": comment}
+            )
+    for sid in sorted(old.keys() - new.keys()):
+        for comment in old[sid].get("comments", []):
+            changes.append(
+                {"slide_id": sid, "field": "comment_removed", "comment": comment}
+            )
     return changes
+
+
+def _added_objects_summary(before: dict, after: dict) -> list[dict]:
+    old = {p["slide_id"]: p for p in before["slides"]}
+    summary: list[dict] = []
+    for page_num, page in enumerate(after["slides"], 1):
+        sid = page["slide_id"]
+        if sid not in old:
+            for obj in page["objects"]:
+                summary.append(
+                    {"slide": page_num, "slide_id": sid, **_added_object_details(obj)}
+                )
+            continue
+        prior_objs = old[sid]["objects"]
+        blocked = {key(o) for o in prior_objs + page["objects"] if o.get("conflict")}
+        prior_keys = {key(o) for o in prior_objs if key(o) not in blocked}
+        for obj in page["objects"]:
+            k = key(obj)
+            if k not in blocked and k not in prior_keys:
+                summary.append(
+                    {"slide": page_num, "slide_id": sid, **_added_object_details(obj)}
+                )
+    return summary
 
 
 def save_json(path, data):
@@ -311,9 +537,11 @@ def sync(source, output, previous=None):
         )
         state["previous_sha256"] = before["sha256"]
         state["changes"] = diff(before, state)
+        state["added_objects"] = _added_objects_summary(before, state)
     save_json(output, state)
     return {
         "snapshot": str(output),
         "changes": len(state.get("changes", [])),
+        "comments": sum(len(page["comments"]) for page in state["slides"]),
         "warnings": [w for page in state["slides"] for w in page["warnings"]],
     }

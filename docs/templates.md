@@ -1,8 +1,8 @@
 # 既存PPTXを土台にしたスライド追加
 
-**テンプレートのページをすべて残し、指定したレイアウトで新しいページを末尾に追加する。** Windowsの自分のPCで社内テンプレートを指定できる。CLIによる解析と生成はオフラインで行う。テンプレートや出力をAIに渡す場合の注意は[README](../README.md)を参照。
+**テンプレートのマスター・レイアウト・テーマ・サイズを継承して新しいページを生成する。** 既定では既存ページを残して末尾に追加し、`--master-only` を指定すると既存ページを含めず新規ページのみを出力する。Windowsの自分のPCで社内テンプレートを指定できる。CLIによる解析と生成はオフラインで行う。テンプレートや出力をAIに渡す場合の注意は[README](../README.md)を参照。
 
-> **提出前の注意**　元の非表示スライド、ノート、コメント、外部リンク、埋込ファイル、文書プロパティも残る。過去の報告書をそのまま指定すると、その内容も出力に含まれる。提出用には不要な内容を除いたひな型を使う。preview は追加分だけでなく既存ページも描画対象にする。
+> **提出前の注意**　既定モードでは元の非表示スライド、ノート、コメント、外部リンク、埋込ファイル、文書プロパティも残る。過去の報告書からデザインだけ継承したい場合は `--master-only` を使うか、不要な内容を除いたひな型を使う。`--master-only` でも文書プロパティ（`docProps/core.xml` 等）やマスター内の要素は保持されるため、配布前は `pptx-forge hygiene` で点検する。preview は出力に含まれる全ページを描画対象にする。
 
 ## 1. Windowsでサンプルを再現
 
@@ -31,6 +31,23 @@ review は履歴の metadata.json に原本のファイル名、SHA-256、既存
 3. [設計例](../examples/template.json)を参考に、各ページに layout を、図形には slot または box を指定する。作例の枠番号は別テンプレートに流用せず一覧を確認する。
 4. `pptx-forge review plan.json --template templates/local/base.pptx -o outputs/report` を実行する。必要なら `--profile 提出先` を付ける。
 5. 既存ページ数を足して追加ページの番号を確認する。例えば原本1枚＋追加2枚では、追加した1枚目のグラフは2枚目のスライドにある。
+
+### 既存スライドを除いてマスター・レイアウトのみ継承する（`--master-only`）
+
+表紙や過去案件のスライドが残っているテンプレートから、マスター・レイアウト・テーマ・スライド寸法だけを継承して新規スライドのみ出力したい場合に `--master-only` を指定する。テンプレート原本ファイルは一切変更しない。
+
+```sh
+pptx-forge validate examples/template.json --template templates/local/base.pptx --master-only --no-profile
+pptx-forge build examples/template.json --template templates/local/base.pptx --master-only --no-profile -o outputs/clean-report.pptx
+pptx-forge review examples/template.json --template templates/local/base.pptx --master-only --no-profile --renderer powerpoint -o outputs/clean-trial
+```
+
+Python API でも `validate(..., template=base, master_only=True)`、`build(..., template=base, master_only=True)`、`review(..., template=base, master_only=True)`、`Template.append(..., master_only=True)` を指定できる。
+
+- **継承されるもの**：スライドマスター、スライドレイアウト、テーマ色・フォント、スライド寸法、マスター/レイアウトが参照する画像・メディア、`notesMaster`（存在する場合）。
+- **整理・除外されるもの**：既存スライド本体と `.rels`、旧スライドのセクション（`p14:sectionLst`）、カスタムショー（`p:custShowLst`）、孤立した発表者ノート（`notesSlide*.xml`）、コメントおよびコメント作成者一覧（`ppt/comments/*.xml`・`commentAuthors.xml` 等）、旧スライドのみが参照していたグラフ・埋め込み Excel・画像、不要になった `[Content_Types].xml` の Override。
+- **ページ番号と内部リンク**：既存スライドを 0 枚として採番するため、新規スライドは 1 枚目から開始し、`slide:1` などの内部リンクや動的スライド番号も新規スライド枚数基準で解決される。
+- **制限**：`--template` なしでの `--master-only` 指定、および逆変換 JSON（`pptx-forge-reverse-v1`）での指定はエラーになる。文書プロパティ（`docProps/`）は自動削除しないため、社外配布前は `hygiene` コマンドで確認する。
 
 ### スライドマスターの画像を確認する
 

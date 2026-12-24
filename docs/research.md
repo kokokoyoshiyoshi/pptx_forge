@@ -69,14 +69,50 @@ chart と table はスライド直下に置く。図形と同じ id、name、box
 #### 系列、軸、書式
 
 - `combo` は従来どおり `"line_series":["収率"]` で右軸の折れ線を指定できます。残りは左軸の縦棒です。別の組み合わせでは `line_series` を省き、全系列を `"series":{"件数":{"kind":"column"},"単価":{"kind":"line","axis":"right"}}` の形で指定します。種類は column、stacked_column、area、stacked_area、line。軸は left（既定）か right。主軸が必須です。
-- `x_title`、`y_title`、`right_title` は軸名です。数値軸には最小値・最大値・主目盛間隔を `y_min`、`y_max`、`y_major` で指定します。散布図・バブルのX軸は `x_`、複合グラフの右軸は `right_` に置き換えます。横棒の数値軸は `y_` です。通常形式の `log_y` は正の主系列を底10の対数表示にします。
+- `x_title`、`y_title`、`right_title` は軸名です。通常グラフでは `{"chem":"濃度 (10^{-3} mol·L^{-1})"}` のように `chem` 簡易記法で上下付き・斜体も指定できます（拡張グラフ ChartEx は文字列のみ）。数値軸には最小値・最大値・主目盛間隔を `y_min`、`y_max`、`y_major` で指定します。散布図・バブルのX軸は `x_`、複合グラフの右軸は `right_` に置き換えます。横棒の数値軸は `y_` です。通常形式の `log_y` は正の主系列を底10の対数表示にします。
 - `data_labels` は true または `"value"` で値を表示。円・ドーナツでは `"percent"` で割合、`"both"` で両方を表示します。等高線・曲面は対象外です。
 - `error_y` は `{"生産量":"標準偏差"}` のように非負の対称誤差列を指定します。column、stacked_column、line、scatter、area、combo が対象です。誤差列は系列から除きます。
 - `colors` はRGB配列、`legend` は b / t / l / r / none、`gridlines` は真偽値、`font` と `font_pt` は文字書式です。曲面、等高線、階層グラフ、ウォーターフォールの塗りは Office 側の配色に従います。入力は先頭列を含めて最大256列です。
 
+#### 散布図の曲線描画と独立X系列（`kind: "scatter"` 専用）
+
+- `scatter_style` で描画形式を指定できます。値は `marker`（既定・点のみ）、`line`（直線のみ）、`line_marker`（直線＋点）、`smooth`（平滑線のみ）、`smooth_marker`（平滑線＋点）。共有Xモード・独立Xモードの両方で使えます。
+- `line_pt`（0超〜100の有限数値、既定 `2.5`）と `dash`（`solid` 既定 / `dash` / `dot` / `dash_dot` / `lg_dash`）で線の太さと破線を指定できます。チャート直下と各系列の両方で指定でき、系列指定が優先されます。
+- X値やデータ点数が異なる複数系列を重ねる場合は、トップレベルの `rows`/`source`/`sheet`/`columns`/`error_y` の代わりに `series` 配列を指定します。各系列で `rows` または `source`（排他）、`columns`（`source` 時必須、`error_y` なしで2列・ありで3列）、任意の `sheet`、`name`（省略時はY列見出し・一意）、`error_y`（誤差列名）、`style`、`color`、`line_pt`、`dash` を指定できます。
+- 独立Xモードでは、同一 CSV/XLSX/`rows` 内で選択列がすべて空（`None` または空白文字のみ）の行を自動スキップします。片方だけ欠損している行はエラーになります。埋め込み `Data` シートには各系列を左から横並び配置し（合計256列・各系列1,048,576行上限）、`review` 時は各系列の `source` を `rows` に展開・凍結します。
+
+```json
+{
+  "type": "chart", "id": "curve", "kind": "scatter", "box": [16, 62, 171, 101],
+  "scatter_style": "smooth", "x_title": "温度 (℃)", "y_title": "収率 (%)",
+  "series": [
+    {"name": "触媒A（理論）", "rows": [["温度", "収率"], [20, 41], [45, 68], [80, 92], [100, 88]], "line_pt": 2.0, "dash": "dash"},
+    {"name": "触媒B（実測）", "source": "catalyst_b.csv", "columns": ["temp", "yield", "sd"], "error_y": "sd", "style": "marker", "color": "#C86337"}
+  ]
+}
+```
+
 ### table と image
 
-表は等幅列・等高行。先頭行を見出しにし、header_fill、font、font_pt、align を指定できる。セル結合や個別の罫線は生成後にPowerPoint側で調整する。
+表は既定では等幅列・等高行。先頭行を見出しにし、`header_fill`、`font`、`font_pt`、`align`、`valign`（`top`/`middle`/`bottom`）を指定できる。さらに以下の拡張項目に対応する（個別の罫線は生成後に PowerPoint 側で調整する）。
+
+| 項目 | 指定方法 |
+|---|---|
+| `col_widths` | 列数と同じ長さの正の数値配列（比率または寸法）。表の `box` 幅に合わせて正規化し、`a:gridCol` に反映 |
+| `col_align` | 列数と同じ長さの揃え配列（`left` / `center` / `right`）。数値列の右揃えなどに使用 |
+| `merges` | 矩形セル結合の配列。各要素は `row`、`col`、任意の `row_span`（既定 1）、`col_span`（既定 1）。2セル以上かつ範囲内・非重複であること |
+| `highlights` / `cell_styles` | 列・行・特定セルへの書式配列。対象を `row`（0始まり）または `col`（0始まり番号または見出し名）で指定し、`fill`、`bold`、`color`、`align`、`valign`、`font_pt`、`font` を適用。列指定時は `include_header: false` で見出し行を除外可能。`highlights` の後に `cell_styles` を適用 |
+
+```json
+{
+  "id": "cmp", "type": "table", "box": [20, 30, 260, 90],
+  "rows": [["項目", "案A", "案B"], ["コスト", "100", "80"], ["納期", "3ヶ月", "2ヶ月"]],
+  "col_widths": [2, 1, 1],
+  "col_align": ["left", "right", "right"],
+  "highlights": [{"col": "案B", "fill": "E6F4F1", "bold": true, "include_header": false}],
+  "cell_styles": [{"row": 1, "col": 2, "color": "006B65", "font_pt": 18}]
+}
+```
 
 ```json
 {"id":"photo","type":"image","name":"実験写真","source":"photo.png","box":[20,30,120,80],"crop":[5,0,5,0]}

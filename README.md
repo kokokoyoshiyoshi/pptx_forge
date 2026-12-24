@@ -35,18 +35,22 @@ uv を使う場合は、リポジトリ直下で `uv run pptx-forge validate exa
 | 開始月から1年分の工程表を作る | [年間・四半期・月間の一括出力](docs/spec.md#年間四半期月間の一括出力) | [年間計画](examples/year.mmd) |
 | Mermaid の指定期間を図形に変換 | [import-gantt](docs/spec.md#mermaid-から工程表を作る) | [工程表](examples/gantt.mmd) |
 | 日程からガントチャートを作る | [期間と記号の設定](docs/spec.md#ガントチャート) | [開発計画](examples/gantt.json) |
-| 比較図・ロードマップ・階層図・循環図を作る | [作図パターン](docs/spec.md#作図パターン) | [4種類の作例](examples/diagrams.json) |
+| 比較図・ロードマップ・階層図・循環図・ブレスト図形を作る | [作図パターン](docs/spec.md#作図パターン) | [4種類の作例](examples/diagrams.json)・[ブレスト作例](examples/brainstorm.json) |
+| 化学式・反応式・PowerPoint ネイティブ数式（OMML）を書く | [リッチテキストと数式](docs/spec.md#文字と配色) | `chem` / `math`（図形・段落・表列） |
+| リッチテキスト・表の列幅/結合/強調・発表者ノート・内部リンク | [図形の JSON 仕様](docs/spec.md)・[表の仕様](docs/research.md#table-と-image) | `paragraphs`・`merges`・`notes` |
 | グループや折れ線を描く | [図形の JSON 仕様](docs/spec.md) | [フロー図](examples/flow.json) |
-| 図形を動かすと矢印も動くようにする | [接着コネクタ](docs/connectors.md) | [試料評価](examples/connectors.json) |
+| 図形を動かすと矢印も動くようにする（直線・カギ線・曲線） | [接着コネクタ](docs/connectors.md) | [試料評価](examples/connectors.json) |
 | SVG を編集可能な図形に変換する | [SVG の取り込み](docs/svg.md) | [蒸留塔](examples/tower.svg) |
-| グラフ・表・画像を配置する | [データの読み込みと埋め込み](docs/research.md) | [散布図と表](examples/research.json)・[複合グラフ](examples/combo.json) |
+| グラフ・表・画像を配置する（独立X散布図・平滑線・破線対応） | [データの読み込みと埋め込み](docs/research.md) | [散布図と表](examples/research.json)・[複合グラフ](examples/combo.json) |
 
 | 既存資料や書式を活用する | 手順 | 作例 |
 |---|---|---|
+| 構成案（`outline.json`）検証・外部データの事前プロファイル | [構成案とデータ確認](docs/outline.md) | `pptx-forge outline` / `profile-data` |
+| 配布前の機密検査・別名サニタイズ・数値/表記整合チェック | `pptx-forge hygiene --help` | `pptx-forge hygiene input.pptx --check-consistency` |
 | 既存の PPTX から編集用 JSON・画像・添付ファイルを取り出す | [逆変換と再生成](docs/sync.md#逆変換と再生成) | `pptx-forge reverse existing.pptx -o outputs/extracted` |
-| 既存の PPTX にページを追加する | [テンプレート](docs/templates.md) | [レイアウト指定](examples/template.json) |
+| 既存の PPTX にページを追加する（`--master-only` でマスターのみ継承可） | [テンプレート](docs/templates.md) | [レイアウト指定](examples/template.json) |
 | PPTX の図形を整列・検査する | [配置指示と比較](docs/sync.md#レイアウト操作) | `pptx-forge layout input.pptx --request layout.json --html compare.html` |
-| 手動編集した最新版を部分修正する | [同期と部分修正](docs/sync.md) | [変更指示](examples/changes.json) |
+| 手動編集した最新版を部分修正する（追加/削除/色変更/挿入/コメント差分） | [同期と部分修正](docs/sync.md) | [変更指示](examples/changes.json) |
 | 提出先ごとに書式を保存する | [設定と承認](docs/preferences.md) | [書式案](examples/prefs-report.json) |
 
 円・ドーナツ、100%積み上げ、バブル、株価、3D、箱ひげ図など、[35種類のグラフの入力例と制約](docs/research.md#chart)を参照してください。拡張グラフ5種類と等高線・曲面は PowerPoint で表示を確認してください。

@@ -69,6 +69,8 @@ def workbook(rows):
         for i, row in enumerate(rows, 1):
             line = ET.SubElement(data, "row", r=str(i))
             for j, value in enumerate(row, 1):
+                if value is None:
+                    continue
                 cell = ET.SubElement(line, "c", r=column(j) + str(i))
                 if isinstance(value, str):
                     cell.set("t", "inlineStr")
@@ -167,7 +169,11 @@ def read_rows(path, sheet):
         return list(csv.reader(f, delimiter="," if ext == ".csv" else "\t"))
 
 
-def select(obj, base):
+def _is_empty_cell(value):
+    return value is None or (isinstance(value, str) and not value.strip())
+
+
+def select(obj, base, *, skip_empty_rows=False):
     is_excel = False
     if ("source" in obj) == ("rows" in obj):
         raise ValueError("rows または source の片方が必要です")
@@ -208,6 +214,11 @@ def select(obj, base):
         if len(row) != len(header):
             raise ValueError(f"{i}行目の列数が一致しません")
         values = [row[j] for j in indices]
+        if i > 1 and skip_empty_rows:
+            if all(_is_empty_cell(v) for v in values):
+                continue
+            if any(_is_empty_cell(v) for v in values):
+                raise ValueError(f"{i}行目に欠損値または未対応の値があります")
         if any(
             type(v) not in (int, float, str)
             or (isinstance(v, float) and not math.isfinite(v))
