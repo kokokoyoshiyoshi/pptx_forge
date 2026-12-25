@@ -14,6 +14,8 @@ from xml.etree import ElementTree as ET
 from zipfile import BadZipFile, ZipFile
 
 from .package import NS, OPC, P, R, add, opc_xml, tree
+from .package import notes_master as build_notes_master
+from .package import theme as build_theme
 
 PRESENTATION = "ppt/presentation.xml"
 RELATIONS = "ppt/_rels/presentation.xml.rels"
@@ -523,11 +525,25 @@ class Template:
         clone.masters = self.masters
         return clone
 
-    def append(self, archive, slides, write_slide, *, master_only: bool = False):
+    def append(
+        self,
+        archive,
+        slides,
+        write_slide,
+        *,
+        master_only: bool = False,
+        notes_master: tuple[str, str] | None = None,
+    ):
         if type(master_only) is not bool:
             raise ValueError("master_only は真偽値で指定してください")
         if master_only:
-            self.without_slides().append(archive, slides, write_slide, master_only=False)
+            self.without_slides().append(
+                archive,
+                slides,
+                write_slide,
+                master_only=False,
+                notes_master=notes_master,
+            )
             return
         # DOM retains prefixes referenced in mc:Ignorable and other extension attributes.
         dom = minidom.parseString(self.parts[PRESENTATION])
@@ -546,6 +562,18 @@ class Template:
         types = ET.fromstring(self.parts[TYPES])
         reserved = {name.casefold() for name in self.parts}
         reserved.update(el.get("PartName", "").lstrip("/").casefold() for el in types)
+        if notes_master is not None:
+            _ensure_notes_master(
+                archive,
+                dom,
+                root,
+                rels,
+                used,
+                types,
+                reserved,
+                notes_master[0],
+                notes_master[1],
+            )
         next_id = max([255, *self.ids])
         number = 0
         for slide, assets, layout in slides:
@@ -592,7 +620,7 @@ class Template:
                 archive.writestr(name, raw)
 
 
-def _add_slide_link(rels, used, path):
+def _add_relationship(rels, used, rel_type, target):
     index = len(used) + 1
     while f"rId{index}" in used:
         index += 1
@@ -602,10 +630,147 @@ def _add_slide_link(rels, used, path):
         rels,
         f"{{{OPC}relationships}}Relationship",
         Id=rid,
-        Type=R + "/slide",
-        Target=path,
+        Type=rel_type,
+        Target=target,
     )
     return rid
+
+
+def _add_slide_link(rels, used, path):
+    return _add_relationship(rels, used, R + "/slide", path)
+
+
+_NOTES_MASTER_ANCHORS = (
+    "handoutMasterIdLst",
+    "sldIdLst",
+    "sldSz",
+    "notesSz",
+    "smartTags",
+    "embeddedFontLst",
+    "custShowLst",
+    "photoAlbum",
+    "custDataLst",
+    "kinsoku",
+    "defaultTextStyle",
+    "modifyVerifier",
+    "extLst",
+)
+_NOTES_SZ_ANCHORS = (
+    "smartTags",
+    "embeddedFontLst",
+    "custShowLst",
+    "photoAlbum",
+    "custDataLst",
+    "kinsoku",
+    "defaultTextStyle",
+    "modifyVerifier",
+    "extLst",
+)
+
+
+def _first_direct_child(root, local_names):
+    targets = set(local_names)
+    for node in root.childNodes:
+        if (
+            node.nodeType == node.ELEMENT_NODE
+            and node.namespaceURI == P
+            and node.localName in targets
+        ):
+            return node
+    return None
+
+
+def _ensure_notes_master(
+    archive,
+    dom,
+    root,
+    rels,
+    used,
+    types,
+    reserved,
+    notes_master_path,
+    notes_theme_path,
+):
+    archive.writestr(
+        notes_theme_path,
+        ET.tostring(build_theme(), encoding="utf-8", xml_declaration=True),
+    )
+    ET.SubElement(
+        types,
+        f"{{{OPC}content-types}}Override",
+        PartName="/" + notes_theme_path,
+        ContentType="application/vnd.openxmlformats-officedocument.theme+xml",
+    )
+    archive.writestr(
+        notes_master_path,
+        ET.tostring(build_notes_master(), encoding="utf-8", xml_declaration=True),
+    )
+    ET.SubElement(
+        types,
+        f"{{{OPC}content-types}}Override",
+        PartName="/" + notes_master_path,
+        ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml",
+    )
+    nm_rels_path = _rels_path(notes_master_path)
+    nm_rels = ET.Element("Relationships", xmlns=OPC + "relationships")
+    ET.SubElement(
+        nm_rels,
+        "Relationship",
+        Id="rId1",
+        Type=R + "/theme",
+        Target=posixpath.relpath(notes_theme_path, posixpath.dirname(notes_master_path)),
+    )
+    archive.writestr(nm_rels_path, opc_xml(nm_rels))
+    reserved.update(
+        (
+            notes_master_path.casefold(),
+            nm_rels_path.casefold(),
+            notes_theme_path.casefold(),
+        )
+    )
+
+    for rel in list(rels):
+        if rel.get("Type") == R + "/notesMaster" and rel.get("TargetMode") != "External":
+            rels.remove(rel)
+    nm_rid = _add_relationship(
+        rels,
+        used,
+        R + "/notesMaster",
+        posixpath.relpath(notes_master_path, "ppt"),
+    )
+
+    prefix = (root.prefix + ":") if root.prefix else ""
+    existing_nm_list = _first_direct_child(root, ("notesMasterIdLst",))
+    if existing_nm_list is not None:
+        nm_list = existing_nm_list
+        for child_node in list(nm_list.childNodes):
+            nm_list.removeChild(child_node)
+    else:
+        nm_list = dom.createElementNS(P, prefix + "notesMasterIdLst")
+        if not prefix:
+            nm_list.setAttribute("xmlns", P)
+        anchor = _first_direct_child(root, _NOTES_MASTER_ANCHORS)
+        if anchor is not None:
+            root.insertBefore(nm_list, anchor)
+        else:
+            root.appendChild(nm_list)
+    nm_id = dom.createElementNS(P, prefix + "notesMasterId")
+    if not root.hasAttribute("xmlns:r"):
+        nm_id.setAttribute("xmlns:r", R)
+    nm_id.setAttributeNS(R, "r:id", nm_rid)
+    nm_list.appendChild(nm_id)
+
+    if _first_direct_child(root, ("notesSz",)) is None:
+        notes_sz = dom.createElementNS(P, prefix + "notesSz")
+        if not prefix:
+            notes_sz.setAttribute("xmlns", P)
+        notes_sz.setAttribute("cx", "6858000")
+        notes_sz.setAttribute("cy", "9144000")
+        sz_anchor = _first_direct_child(root, _NOTES_SZ_ANCHORS)
+        if sz_anchor is not None:
+            root.insertBefore(notes_sz, sz_anchor)
+        else:
+            root.appendChild(notes_sz)
 
 
 class _SlideCopies:

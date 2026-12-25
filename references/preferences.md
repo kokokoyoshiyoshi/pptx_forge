@@ -84,4 +84,4 @@ untracked_after が増えた場合は元の生成ファイルと保存後のフ�
 - [preferences.py](../src/pptx_forge/preferences.py) はローカルSQLiteの設定・提案・状態遷移を管理。DBは暗号化されない。ユーザー名や社内情報を含む設定・根拠は共有しない。
 - [learning.py](../src/pptx_forge/learning.py) は明示された2ファイルを読取専用で比較。PPTX由来の根拠は資料ペアと図形IDのハッシュ、ページ番号と変更値を保存。本文とパスを根拠に保存しない。
 - [cli.py](../src/pptx_forge/cli.py) は review の metadata.json に提出先と有効設定を保存する。spec.json には適用した書式が残る。再現時は --no-profile を使う。新しい提出先で生成する際は元の設計JSONを使う。
-- [Skill](../skills/pptx-forge/SKILL.md) は利用者への確認を担当する。approve は明示的な決定コマンドであり、CLI内の追加確認画面や承認者認証はない。候補を提示しただけでは承認を実行しない。
+- [Skill](../SKILL.md) は利用者への確認を担当する。approve は明示的な決定コマンドであり、CLI内の追加確認画面や承認者認証はない。候補を提示しただけでは承認を実行しない。

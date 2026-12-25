@@ -1,11 +1,12 @@
 ---
 name: pptx-forge
 description: PowerPoint資料のストーリーを設計・レビューし、pptx-forge CLIで編集可能なスライドや図解を生成・検査する。構成案、既存スライドの組み替え、編集可能な図形・矢印、JSONレイアウト、PowerPointプレビューに使う。
+compatibility: Python 3.11+ (standard library only; optional rdkit for molecule rendering, PowerPoint/LibreOffice for PNG previews)
 ---
 
 # スライドの構成と編集可能な図解を作る
 
-CLI は `pptx-forge`。ソース配布ならプロジェクトの src から `python -m pptx_forge` を使う。パスは作業ディレクトリ基準。入力はUTF-8のJSON。
+CLI は `pptx-forge`（導入例: `uv tool install <skill_dir>` または `python -m pip install <skill_dir>`）。未導入のままこのスキルフォルダーから直接実行する場合は `PYTHONPATH=<skill_dir>/src python -m pptx_forge` を使う。パスは作業ディレクトリ基準。入力はUTF-8のJSON。
 
 ## 提出先と好みの扱い
 
@@ -79,7 +80,7 @@ CLI は `pptx-forge`。ソース配布ならプロジェクトの src から `py
 
 ### 本生成前の確認ゲート
 
-複数枚の資料や外部データを含むスライドを本生成（mm 座標 JSON 作成）する前に、次の3つの確認ゲートを順に通過する。仕様詳細は `docs/outline.md` を参照。
+複数枚の資料や外部データを含むスライドを本生成（mm 座標 JSON 作成）する前に、次の3つの確認ゲートを順に通過する。仕様詳細は [references/outline.md](references/outline.md) を参照。
 
 1. **データ事前プロファイル確認ゲート**：CSV / TSV / XLSX / JSON / Markdown 表を使う場合は、本生成前に `pptx-forge profile-data <データ>`（複数シート XLSX は `--sheet <シート名>`）を実行する。行数・列名・推定型・欠損数・最小/最大・警告（未計算式、列数不揃い、型混在）を提示し、**欠損値を推測・補間せず**「除外するか注記するか」と「単位・誤差種別（SD / SEM / 95%CI 等）」をユーザーに確認する。未計算の数式セル警告が出た XLSX は、Excel で再計算・保存してから進む。
 2. **構成案の機械検証ゲート**：構成案を `outline.json` に整理し、`pptx-forge outline outline.json` で検証する。本編（`section: "main"`）の想定秒数合計が `duration_min * 60` を超えていないか、主張系スライドに `evidence` の欠落がないかを確認する。ブレスト発散時は `"mode": "brainstorm"` を指定し、問い・仮説・空欄枠を許容する。
@@ -101,7 +102,7 @@ CLI は `pptx-forge`。ソース配布ならプロジェクトの src から `py
 - 図形は rect / round_rect / ellipse / diamond / hexagon / cylinder / parallelogram / textbox。工程名は図形内text、注釈はtextbox。routeは独立線をまとめる。単体図解を最上位groupで囲む。
 - 追従が必要な場合だけ route の points を `"connect":[{"id":"a","side":"right"},{"id":"b","side":"left"}]` に置き換える。同じ階層の図形間の直線に限定。rect、round_rect、textbox、ellipse、diamond、cylinder は上下左右、hexagon は左右に接続できる。patch では接続先図形を移動する。
 - fill、stroke、colorは6桁RGB、塗りや線を消す場合はnone。line_pt、font、font_pt、bold、italic、align（left / center / right）が使える。既定はMeiryo UI。タイトル24pt以上、帯の主張20pt、見出し18pt、本文16ptを目安にする。
-- 化学式・反応式は `chem`（例: `"2H2 + O2 -> 2H2O"`, `"Fe3+"`, `"cis-Pt(NH3)2Cl2"`）、数式は `math`（LaTeX 風の `\frac`, `\sqrt`, `^`/`_`, `\left...\right`, `\sum`/`\int`/`\prod`, ギリシャ文字, `\text`, `\mathrm`, `\ce` → PowerPoint ネイティブ OMML、既定 `Cambria Math`）を図形直下・`paragraphs[]`・`runs[]`（インライン混在可）に指定できる。表では `chem_columns` / `math_columns`（0始まり列番号または見出し名、既定で見出し行除外）や `highlights` / `cell_styles` の `"format": "chem" | "math"` を使う。詳細は `docs/spec.md` を参照。
+- 化学式・反応式は `chem`（例: `"2H2 + O2 -> 2H2O"`, `"Fe3+"`, `"cis-Pt(NH3)2Cl2"`）、数式は `math`（LaTeX 風の `\frac`, `\sqrt`, `^`/`_`, `\left...\right`, `\sum`/`\int`/`\prod`, ギリシャ文字, `\text`, `\mathrm`, `\ce` → PowerPoint ネイティブ OMML、既定 `Cambria Math`）を図形直下・`paragraphs[]`・`runs[]`（インライン混在可）に指定できる。表では `chem_columns` / `math_columns`（0始まり列番号または見出し名、既定で見出し行除外）や `highlights` / `cell_styles` の `"format": "chem" | "math"` を使う。詳細は [references/spec.md](references/spec.md) を参照。
 
 ## 日程表と図形配置
 
@@ -109,17 +110,18 @@ CLI は `pptx-forge`。ソース配布ならプロジェクトの src から `py
 - 進捗報告では `import-gantt` に `--status examples/status.json --today YYYY-MM-DD` を追加。工程 ID ごとに progress（0〜100）と actual（start と end の両端を含む）を指定。進捗率は報告値を使う。
 - 年間・四半期・月間をまとめる場合は `import-gantt` に `--start-month YYYY-MM` を指定する。開始月から12か月の中で予定がある期間を出力する。
 - Mermaid の工程表は `pptx-forge import-gantt plan.mmd --start 2027-04-01 --end 2027-05-31 --milestone star --deadline triangle -o outputs/plan.pptx` で期間を指定できる。締め切りは crit, milestone とする。期間を変えるときは元の Mermaid から作り直す。
-- 比較図は comparison、ロードマップは roadmap、階層図は hierarchy、循環図は cycle を使う。examples/diagrams.json と docs/spec.md の作図パターンを参照。box 内の位置は自動計算し、長い項目名はプレビューで確認する。
-- ガントチャートは `examples/gantt.json` を参考に `type: "gantt"` を使う。工程ごとに tasks に id、name、start、end を設定。日付は YYYY-MM-DD、終了日を含む。unit は day、week、month。期間の棒と記号の座標は自動計算する。
+- 比較図は comparison、ロードマップは roadmap、階層図は hierarchy、循環図は cycle を使う。[examples/diagrams.json](examples/diagrams.json) と [references/spec.md](references/spec.md) の作図パターンを参照。box 内の位置は自動計算し、長い項目名はプレビューで確認する。
+- ガントチャートは [examples/gantt.json](examples/gantt.json) を参考に `type: "gantt"` を使う。工程ごとに tasks に id、name、start、end を設定。日付は YYYY-MM-DD、終了日を含む。unit は day、week、month。期間の棒と記号の座標は自動計算する。
 - 記号は各工程の markers に `{"date":"2027-04-30","kind":"milestone","symbol":"star"}` の形式で指定する。締め切りは deadline。標準記号は symbols で種類ごとに triangle、star、diamond、circle、square から選び、legend を true にすると凡例が連動する。
-- 既存資料の配置は `pptx-forge layout 原本.pptx --request 配置.json --html 比較.html` で確認し、別名保存には -o を指定する。入力例は docs/sync.md。元の寸法を保ち、利用者が指定した場合だけ match_size を使う。
+- 既存資料の配置は `pptx-forge layout 原本.pptx --request 配置.json --html 比較.html` で確認し、別名保存には -o を指定する。入力例は [references/sync.md](references/sync.md)。元の寸法を保ち、利用者が指定した場合だけ match_size を使う。
 
 ## 研究グラフ・表・画像
 
 - chart と table は最上位に配置。box と rows（見出し付き二次元配列）を指定する。外部入力は rows の代わりに source と columns（使う列名のみ順に指定）。CSV、TSV、単一Markdown表、JSON配列、単純なXLSX表に対応。複数シートは sheet も指定。ファイルは設計JSON基準。
 - chart は第1列を項目名とする。kind は line / column / bar / area / radar / pie / doughnut / stock / contour / surface 等。棒・面は stacked_ または percent_stacked_、棒・面・line・pie は末尾 _3d が使える。円は1系列、割合は data_labels に percent を指定。scatter は数値X、bubble は X・Y・サイズ。combo の line_series は右軸の折れ線系列名の配列。series で系列別に種類と左右軸も指定できる。error_y は対称誤差列。y_min、y_max、y_major は値軸の設定。
-- histogram / box_whisker / waterfall / treemap / sunburst は ChartEx。データ列は CLI 同梱の docs/research.md を参照。これら5種類と contour / surface は LibreOffice での表示に制約があり、PowerPoint で要確認。選択列だけが内部Excelに入る。table は独立した標準表。
-- image は box と source でPNG/JPEGを指定。crop は左上右下の百分率。元画像全体が含まれる。10MBを超える警告を伝え、変換・圧縮は承認なしに行わない。
+- histogram / box_whisker / waterfall / treemap / sunburst は ChartEx。データ列は [references/research.md](references/research.md) を参照。これら5種類と contour / surface は LibreOffice での表示に制約があり、PowerPoint で要確認。選択列だけが内部Excelに入る。table は独立した標準表。
+- image は box と source でPNG/JPEGを指定。任意の alt_text（代替テキスト）と svg_source（PNG/JPEG フォールバックと対になる SVG を asvg:svgBlip で埋め込む）にも対応。crop は左上右下の百分率。元画像全体が含まれる。10MBを超える警告を伝え、変換・圧縮は承認なしに行わない。
+- 有機分子構造式・反応式は `type: "molecule"`（`smiles` または `reaction` 排他必須、任意で `style` / `highlight_smarts` / `highlight_atoms` / `highlight_color` / `legend` / `transparent` / `dpi` / `alt_text` / `rdkit_python`）または単体出力 `pptx-forge render-mol` を使う。任意依存 RDKit（`pip install "pptx-forge[chem]"` または環境変数 `PPTX_FORGE_RDKIT_PYTHON`）が必要。`review` 時は SVG+PNG を履歴へ凍結するため RDKit なしでも再ビルド可能。詳細は [references/chemistry.md](references/chemistry.md) を参照。
 
 ## 既存のテンプレートを使用する場合
 
@@ -154,3 +156,20 @@ CLI は `pptx-forge`。ソース配布ならプロジェクトの src から `py
 1. `pptx-forge import-svg 図.svg -o outputs/図.json` を使う。16:9の一部に配置する場合は `--box 左 上 幅 高さ` をmmで追加する。出力先は新しい名前にする。
 2. 未対応要素は対象IDとともに報告し、無断で省略・画像化しない。line の三角マーカーは標準寸法、text の位置と幅は推定。曲線は freeform になる。
 3. 通常の review を実行し、元の SVG と照合して、文字、矢印、曲線の形、位置を確認する。
+
+## リファレンス一覧
+
+必要な詳細だけを参照する（Progressive Disclosure）。
+
+| 分野 | 参照先 |
+|---|---|
+| 図形・ガント・作図パターン・リッチテキスト・数式 | [references/spec.md](references/spec.md) |
+| 構成案検証（`outline`）・データ事前プロファイル（`profile-data`） | [references/outline.md](references/outline.md) |
+| グラフ35種・表・画像・外部データ読込 | [references/research.md](references/research.md) |
+| 有機分子構造・反応式・`asvg:svgBlip`・RDKit | [references/chemistry.md](references/chemistry.md) |
+| 接着コネクタ（直線・カギ線・曲線） | [references/connectors.md](references/connectors.md) |
+| SVG 取り込み・自由図形 | [references/svg.md](references/svg.md) |
+| 既存テンプレート継承・`--master-only` | [references/templates.md](references/templates.md) |
+| 同期・部分修正・配置・逆変換・Python API | [references/sync.md](references/sync.md) |
+| 提出先別の書式設定（`prefs`）と承認 | [references/preferences.md](references/preferences.md) |
+| Windows PowerPoint 診断・故障切り分け | [references/windows.md](references/windows.md) |

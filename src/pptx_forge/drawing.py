@@ -13,7 +13,7 @@ from .chem import parse_chem_runs
 from .connections import DEFAULT_ROUTING, connector_geometry, line_geometry, site
 from .data import select
 from .omml import math_to_omml
-from .package import CX, A, C, P, R, add, solid, tree
+from .package import CX, SVG_BLIP_URI, A, C, P, R, add, solid, tree
 
 UNITS = {"mm": 36000, "pt": 12700, "in": 914400}
 SIZES = {"16:9": (12192000, 6858000), "4:3": (9144000, 6858000)}
@@ -119,6 +119,125 @@ def paint(parent, color):
     else:
         require(valid_color(color), f"不正な色 {color}")
         solid(parent, color)
+
+
+def _detect_raster_format(raw: bytes) -> str:
+    if (
+        raw.startswith(b"\x89PNG\r\n\x1a\n")
+        and raw[12:16] == b"IHDR"
+        and b"IEND" in raw[-16:]
+    ):
+        return "png"
+    if raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"):
+        return "jpeg"
+    raise ValueError("PNG/JPEGを指定してください。自動変換は行いません")
+
+
+def normalize_svg(raw: bytes) -> bytes:
+    """Validate SVG bytes, reject unsafe constructs, and normalize encoding to UTF-8."""
+    require(isinstance(raw, bytes) and bool(raw), "SVG データが空です")
+    require(b"\x00" not in raw, "不正な SVG データです")
+    sample = raw[3:] if raw.startswith(b"\xef\xbb\xbf") else raw
+    decl_match = re.match(rb"\s*<\?xml\b([^?]*)\?>", sample, re.IGNORECASE)
+    declared_encoding = None
+    if decl_match:
+        enc_match = re.search(
+            rb"""encoding\s*=\s*(?:"([^"]+)"|'([^']+)')""",
+            decl_match.group(1),
+            re.IGNORECASE,
+        )
+        if enc_match:
+            declared_encoding = (
+                (enc_match.group(1) or enc_match.group(2))
+                .decode("ascii", errors="replace")
+                .strip()
+                .lower()
+            )
+    if declared_encoding in ("iso-8859-1", "iso8859-1", "latin-1", "latin1"):
+        text = sample.decode("iso-8859-1")
+    elif declared_encoding in (None, "utf-8", "utf8", "ascii", "us-ascii"):
+        try:
+            text = raw.decode("utf-8-sig")
+        except UnicodeDecodeError as exc:
+            if declared_encoding is None:
+                text = raw.decode("iso-8859-1")
+            else:
+                raise ValueError("SVG の UTF-8 デコードに失敗しました") from exc
+    else:
+        raise ValueError(f"未対応の SVG 文字コードです: {declared_encoding}")
+
+    def _replace_decl_encoding(match: re.Match[str]) -> str:
+        return re.sub(
+            r"""(encoding\s*=\s*)(["'])[^"']+\2""",
+            r"\1\2utf-8\2",
+            match.group(0),
+            count=1,
+            flags=re.IGNORECASE,
+        )
+
+    text = re.sub(
+        r"^\s*<\?xml\b[^?]*\?>",
+        _replace_decl_encoding,
+        text,
+        count=1,
+        flags=re.IGNORECASE,
+    )
+    require(
+        not re.search(r"<!\s*DOCTYPE\b", text, re.IGNORECASE),
+        "DOCTYPE を含む SVG は使用できません",
+    )
+    require(
+        not re.search(r"<\?\s*xml-stylesheet\b", text, re.IGNORECASE),
+        "xml-stylesheet を含む SVG は使用できません",
+    )
+    require(
+        not re.search(r"<\s*(?:[A-Za-z0-9_.-]+:)?script\b", text, re.IGNORECASE),
+        "script タグを含む SVG は使用できません",
+    )
+    require(
+        bool(re.search(r"<\s*(?:[A-Za-z0-9_.-]+:)?svg\b", text, re.IGNORECASE)),
+        "SVG 要素 (<svg) が見つかりません",
+    )
+    utf8_bytes = text.encode("utf-8")
+    try:
+        root = ET.fromstring(utf8_bytes)
+    except ET.ParseError as exc:
+        raise ValueError(f"不正な SVG XML です: {exc}") from exc
+    require(
+        root.tag.rsplit("}", 1)[-1].lower() == "svg",
+        "SVG のルート要素が <svg> ではありません",
+    )
+    for elem in root.iter():
+        require(
+            elem.tag.rsplit("}", 1)[-1].lower() != "script",
+            "script タグを含む SVG は使用できません",
+        )
+    return utf8_bytes
+
+
+def _parse_crop(obj):
+    crop = obj.get("crop", [0] * 4)
+    require(isinstance(crop, list) and len(crop) == 4, "crop は左上右下の4値")
+    a, b, c, d = [round(number(v) * 1000) for v in crop]
+    require(
+        min(a, b, c, d) >= 0 and a + c < 100000 and b + d < 100000,
+        "crop 範囲が不正です",
+    )
+    return a, b, c, d
+
+
+def _resolve_molecule_alt_text(obj) -> str:
+    if "alt_text" in obj:
+        return string(obj["alt_text"])
+    if "name" in obj:
+        name = string(obj["name"])
+        if name.strip():
+            return name
+    if "smiles" in obj:
+        return string(obj["smiles"])
+    if "reaction" in obj:
+        return string(obj["reaction"])
+    return ""
 
 
 def _font_size(value):
@@ -1174,40 +1293,106 @@ class Drawing:
                     paint(add(props, "a:ln" + side, w=6350), "CEDDEB")
                 paint(props, cell_fill)
 
-    def image(self, parent, obj, bounds):
-        fields(obj, COMMON | {"box", "source", "crop"})
-        path = self.base / string(obj.get("source"))
-        raw = path.read_bytes()
-        if (
-            raw.startswith(b"\x89PNG\r\n\x1a\n")
-            and raw[12:16] == b"IHDR"
-            and b"IEND" in raw[-16:]
-        ):
-            fmt = "png"
-        elif raw.startswith(b"\xff\xd8\xff") and raw.endswith(b"\xff\xd9"):
-            fmt = "jpeg"
-        else:
-            raise ValueError("PNG/JPEGを指定してください。自動変換は行いません")
-        if len(raw) > 10_000_000:
+    def _emit_picture(
+        self,
+        parent,
+        obj,
+        bounds,
+        raster_fmt,
+        raster_raw,
+        *,
+        crop,
+        svg_raw=None,
+        alt_text="",
+    ):
+        if len(raster_raw) > 10_000_000:
             warnings.warn(
-                f"{obj['id']}: 画像が10MB超です。原画質で保持します", stacklevel=2
+                f"{obj['id']}: 画像が10MB超です。原画質で保持します", stacklevel=3
             )
-        self.assets.append(("image", fmt, raw))
+        self.assets.append(("image", raster_fmt, raster_raw))
+        raster_rid = f"rId{1 + len(self.assets)}"
+        svg_rid = None
+        if svg_raw is not None:
+            self.assets.append(("image", "svg", svg_raw))
+            svg_rid = f"rId{1 + len(self.assets)}"
         pic = self.shape(parent, obj, "pic")
+        if alt_text:
+            pic[0][0].set("descr", alt_text)
         fill = add(pic, "p:blipFill")
-        add(fill, "a:blip").set(f"{{{R}}}embed", f"rId{1 + len(self.assets)}")
-        crop = obj.get("crop", [0] * 4)
-        require(isinstance(crop, list) and len(crop) == 4, "crop は左上右下の4値")
-        a, b, c, d = [round(number(v) * 1000) for v in crop]
-        require(
-            min(a, b, c, d) >= 0 and a + c < 100000 and b + d < 100000,
-            "crop 範囲が不正です",
-        )
+        blip = add(fill, "a:blip")
+        blip.set(f"{{{R}}}embed", raster_rid)
+        if svg_rid is not None:
+            ext_lst = add(blip, "a:extLst")
+            ext = add(ext_lst, "a:ext", uri=SVG_BLIP_URI)
+            add(ext, "asvg:svgBlip").set(f"{{{R}}}embed", svg_rid)
+        a, b, c, d = crop
         add(fill, "a:srcRect", l=a, t=b, r=c, b=d)
         add(add(fill, "a:stretch"), "a:fillRect")
         props = add(pic, "p:spPr")
         transform(props, bounds)
         add(add(props, "a:prstGeom", prst="rect"), "a:avLst")
+
+    def image(self, parent, obj, bounds):
+        fields(obj, COMMON | {"box", "source", "svg_source", "crop", "alt_text"})
+        crop = _parse_crop(obj)
+        alt_text = string(obj["alt_text"]) if "alt_text" in obj else ""
+        path = self.base / string(obj.get("source"))
+        raw = path.read_bytes()
+        fmt = _detect_raster_format(raw)
+        svg_bytes = None
+        if "svg_source" in obj:
+            svg_path = self.base / string(obj["svg_source"])
+            svg_bytes = normalize_svg(svg_path.read_bytes())
+        self._emit_picture(
+            parent,
+            obj,
+            bounds,
+            fmt,
+            raw,
+            crop=crop,
+            svg_raw=svg_bytes,
+            alt_text=alt_text,
+        )
+
+    def molecule(self, parent, obj, bounds):
+        fields(
+            obj,
+            COMMON
+            | {
+                "box",
+                "smiles",
+                "reaction",
+                "style",
+                "highlight_smarts",
+                "highlight_atoms",
+                "highlight_color",
+                "legend",
+                "transparent",
+                "dpi",
+                "alt_text",
+                "crop",
+                "rdkit_python",
+            },
+        )
+        crop = _parse_crop(obj)
+        alt_text = _resolve_molecule_alt_text(obj)
+        width_mm = (bounds[2] - bounds[0]) / UNITS["mm"]
+        height_mm = (bounds[3] - bounds[1]) / UNITS["mm"]
+        from .molecule import render_molecule
+
+        svg_raw, png_raw = render_molecule(obj, width_mm, height_mm)
+        svg_bytes = normalize_svg(svg_raw)
+        fmt = _detect_raster_format(png_raw)
+        self._emit_picture(
+            parent,
+            obj,
+            bounds,
+            fmt,
+            png_raw,
+            crop=crop,
+            svg_raw=svg_bytes,
+            alt_text=alt_text,
+        )
 
     @staticmethod
     def with_theme(obj):
@@ -1280,6 +1465,8 @@ class Drawing:
                     self.frame(parent, obj, x, y, w, h)
                 elif kind == "image":
                     self.image(parent, obj, bounds)
+                elif kind == "molecule":
+                    self.molecule(parent, obj, bounds)
                 else:
                     require(kind in PRESETS, f"未対応の図形 {kind}")
                     fields(obj, COMMON | TEXT | STROKE)

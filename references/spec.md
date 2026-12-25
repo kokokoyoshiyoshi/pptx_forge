@@ -38,6 +38,7 @@
 | group | `children` に図形を指定。外接矩形は自動計算 |
 | route | `points` の点列、または [connect による接着](connectors.md)。`start` と `end` は none、triangle、stealth、oval、diamond、arrow |
 | freeform | [SVG 変換と自由図形](svg.md) の `commands` を参照 |
+| molecule | [有機分子構造・反応式の描画](chemistry.md) を参照（任意依存 RDKit による `asvg:svgBlip`＋PNG フォールバック） |
 
 表・グラフ・画像は[データ入力の仕様](research.md)、既存の配置枠は[テンプレート](templates.md)を参照してください。
 

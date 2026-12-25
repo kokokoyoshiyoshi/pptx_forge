@@ -14,6 +14,8 @@ CX_REL = "http://schemas.microsoft.com/office/2014/relationships/chartEx"
 M = "http://schemas.openxmlformats.org/officeDocument/2006/math"
 A14 = "http://schemas.microsoft.com/office/drawing/2010/main"
 MC = "http://schemas.openxmlformats.org/markup-compatibility/2006"
+ASVG = "http://schemas.microsoft.com/office/drawing/2016/SVG/main"
+SVG_BLIP_URI = "{96DAC541-7B7A-43D3-8B79-37D633B846F1}"
 NS = {
     "cx": CX,
     "c": C,
@@ -23,6 +25,7 @@ NS = {
     "m": M,
     "a14": A14,
     "mc": MC,
+    "asvg": ASVG,
 }
 for prefix, uri in NS.items():
     ET.register_namespace(prefix, uri)
@@ -153,12 +156,13 @@ def notes_slide(text):
     return root
 
 
-def _template_slide_plan(template, count):
+def _template_slide_plan(template, count, *, has_notes: bool = False):
     existing_types = ET.fromstring(template.parts["[Content_Types].xml"])
     reserved = {name.casefold() for name in template.parts}
     reserved.update(
         el.get("PartName", "").lstrip("/").casefold() for el in existing_types
     )
+    parts_fold = {name.casefold(): name for name in template.parts}
     targets = list(template.slide_paths)
     number = 0
     for _ in range(count):
@@ -178,10 +182,25 @@ def _template_slide_plan(template, count):
             resolved = posixpath.normpath(
                 posixpath.join("ppt", rel.attrib["Target"])
             ).lstrip("/")
-            if resolved in template.parts:
-                notes_master_path = resolved
+            canonical = parts_fold.get(resolved.casefold())
+            if canonical is not None:
+                notes_master_path = canonical
                 break
-    return targets, notes_master_path
+    synthesized = None
+    if has_notes and notes_master_path is None:
+        nm_idx = 1
+        while True:
+            nm_xml = f"ppt/notesMasters/notesMaster{nm_idx}.xml"
+            nm_rels = f"ppt/notesMasters/_rels/notesMaster{nm_idx}.xml.rels"
+            if nm_xml.casefold() not in reserved and nm_rels.casefold() not in reserved:
+                break
+            nm_idx += 1
+        th_idx = 1
+        while f"ppt/theme/theme{th_idx}.xml".casefold() in reserved:
+            th_idx += 1
+        notes_master_path = nm_xml
+        synthesized = (nm_xml, f"ppt/theme/theme{th_idx}.xml")
+    return targets, notes_master_path, synthesized
 
 
 def write_package(stream, size, slides, template=None):
@@ -197,8 +216,11 @@ def write_package(stream, size, slides, template=None):
     has_notes = any(
         kind == "notesSlide" for _, assets, _ in slides for kind, _, _ in assets
     )
+    synthesized_notes_master = None
     if template is not None:
-        slide_targets, notes_master_path = _template_slide_plan(template, len(slides))
+        slide_targets, notes_master_path, synthesized_notes_master = (
+            _template_slide_plan(template, len(slides), has_notes=has_notes)
+        )
     else:
         slide_targets = [f"ppt/slides/slide{k}.xml" for k in range(1, len(slides) + 1)]
         notes_master_path = "ppt/notesMasters/notesMaster1.xml" if has_notes else None
@@ -287,7 +309,8 @@ def write_package(stream, size, slides, template=None):
                     key += "x"
                 target = f"media/image{key}.{content}"
                 reserved.add(("ppt/" + target).casefold())
-                override(target, "image/" + content)
+                mime = "image/svg+xml" if content == "svg" else "image/" + content
+                override(target, mime)
                 archive.writestr("ppt/" + target, payload)
                 references.append((kind, "../" + target, None))
             elif kind == "hyperlink":
@@ -333,7 +356,9 @@ def write_package(stream, size, slides, template=None):
 
     with ZipFile(stream, "w", ZIP_DEFLATED) as archive:
         if template is not None:
-            template.append(archive, slides, write_slide)
+            template.append(
+                archive, slides, write_slide, notes_master=synthesized_notes_master
+            )
             return
         rels("_rels/", [("officeDocument", "ppt/presentation.xml")])
         part("theme/theme1.xml", "theme", theme())
@@ -361,10 +386,11 @@ def write_package(stream, size, slides, template=None):
         ref(add(deck, "p:sldMasterIdLst"), "sldMasterId", 1, id=2147483648)
         links = [("slideMaster", "slideMasters/slideMaster1.xml")]
         if has_notes:
+            part("theme/theme2.xml", "theme", theme())
             part("notesMasters/notesMaster1.xml", "notesMaster", notes_master())
             rels(
                 "ppt/notesMasters/_rels/notesMaster1.xml",
-                [("theme", "../theme/theme1.xml")],
+                [("theme", "../theme/theme2.xml")],
             )
             links.append(("notesMaster", "notesMasters/notesMaster1.xml"))
             ref(add(deck, "p:notesMasterIdLst"), "notesMasterId", len(links))

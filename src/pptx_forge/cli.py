@@ -9,11 +9,13 @@ from tempfile import TemporaryDirectory
 from . import Presentation, build, load_template, validate
 from . import preferences as prefs
 from .data import select
+from .drawing import UNITS, normalize_svg
 from .gantt import SYMBOLS
 from .hygiene import hygiene_commands, run_hygiene_command
 from .layout import layout_html
 from .learning import infer
 from .mermaid import convert_gantt
+from .molecule import render_mol_files, render_molecule
 from .office import preview
 from .outline import profile_data, validate_outline
 from .patch import patch
@@ -23,17 +25,31 @@ from .svg import convert_svg
 from .sync import save_json, sync
 
 
-def snapshot(spec, base, revision):
-    """Freeze the selected rows and embedded images for independent rebuilds."""
+def _molecule_size_mm(spec, slide, obj, template=None, layout=None):
+    if "box" in obj:
+        scale = UNITS[spec.get("unit", "mm")]
+        return (
+            float(obj["box"][2]) * scale / UNITS["mm"],
+            float(obj["box"][3]) * scale / UNITS["mm"],
+        )
+    if "slot" in obj and template is not None:
+        selected = template.choose(slide.get("layout", layout))
+        _, _, w_emu, h_emu = selected.bounds(obj["slot"])
+        return w_emu / UNITS["mm"], h_emu / UNITS["mm"]
+    return 120.0, 80.0
+
+
+def snapshot(spec, base, revision, *, template=None, layout=None):
+    """Freeze the selected rows, embedded images, and molecules for independent rebuilds."""
     if is_reverse(spec):
         return snapshot_parts(spec, base, revision)
     assets = 0
 
-    def visit(obj):
+    def visit(slide, obj):
         nonlocal assets
         if obj["type"] == "group":
             for child in obj["children"]:
-                visit(child)
+                visit(slide, child)
         elif (
             obj["type"] == "chart"
             and obj.get("kind") == "scatter"
@@ -53,10 +69,46 @@ def snapshot(spec, base, revision):
             name = f"image_{assets:03}.bin"
             (revision / name).write_bytes(source.read_bytes())
             obj["source"] = name
+            if "svg_source" in obj:
+                svg_source = base / obj["svg_source"]
+                svg_name = f"image_{assets:03}.svg"
+                (revision / svg_name).write_bytes(
+                    normalize_svg(svg_source.read_bytes())
+                )
+                obj["svg_source"] = svg_name
+        elif obj["type"] == "molecule":
+            assets += 1
+            width_mm, height_mm = _molecule_size_mm(
+                spec, slide, obj, template=template, layout=layout
+            )
+            svg_raw, png_raw = render_molecule(obj, width_mm, height_mm)
+            svg_bytes = normalize_svg(svg_raw)
+            png_name = f"image_{assets:03}.png"
+            svg_name = f"image_{assets:03}.svg"
+            (revision / png_name).write_bytes(png_raw)
+            (revision / svg_name).write_bytes(svg_bytes)
+            if "alt_text" in obj:
+                alt_text = obj["alt_text"]
+            elif isinstance(obj.get("name"), str) and obj["name"].strip():
+                alt_text = obj["name"]
+            else:
+                alt_text = obj.get("smiles") or obj.get("reaction") or ""
+            frozen = {
+                key: obj[key]
+                for key in ("id", "name", "box", "slot", "crop")
+                if key in obj
+            }
+            frozen["type"] = "image"
+            frozen["source"] = png_name
+            frozen["svg_source"] = svg_name
+            if alt_text:
+                frozen["alt_text"] = alt_text
+            obj.clear()
+            obj.update(frozen)
 
     for slide in spec["slides"]:
         for obj in slide["objects"]:
-            visit(obj)
+            visit(slide, obj)
 
 
 def review(
@@ -89,7 +141,7 @@ def review(
     versions = [int(p.name[1:]) for p in history.glob("v*") if p.name[1:].isdecimal()]
     revision = history / f"v{max(versions, default=0) + 1:03}"
     revision.mkdir()
-    snapshot(spec, spec_path.parent, revision)
+    snapshot(spec, spec_path.parent, revision, template=base, layout=layout)
     if spec != json.loads(raw.decode("utf-8-sig")):
         raw = json.dumps(spec, ensure_ascii=False, indent=2).encode("utf-8")
     (revision / "spec.json").write_bytes(raw)
@@ -241,6 +293,22 @@ def main():
     svg.add_argument("source", type=Path)
     svg.add_argument("-o", "--out", type=Path, required=True)
     svg.add_argument("--box", type=float, nargs=4, metavar=("X", "Y", "W", "H"))
+    mol = commands.add_parser(
+        "render-mol", help="SMILES / 反応式から分子構造の SVG（任意で PNG）を出力"
+    )
+    mol_input = mol.add_mutually_exclusive_group(required=True)
+    mol_input.add_argument("--smiles", help="分子の SMILES 文字列")
+    mol_input.add_argument("--reaction", help="反応式の SMILES / SMARTS 文字列")
+    mol.add_argument("-o", "--out", type=Path, required=True, help="出力 SVG パス")
+    mol.add_argument("--png", type=Path, help="フォールバック PNG 出力パス（任意）")
+    mol.add_argument("--width-mm", type=float, default=120.0)
+    mol.add_argument("--height-mm", type=float, default=80.0)
+    mol.add_argument("--style", choices=("acs1996", "standard"), default="acs1996")
+    mol.add_argument("--highlight-smarts", help="強調する部分構造の SMARTS")
+    mol.add_argument("--legend", default="", help="分子下部のラベル")
+    mol.add_argument("--transparent", action="store_true", help="透過背景で描画")
+    mol.add_argument("--dpi", type=float, default=300.0)
+    mol.add_argument("--rdkit-python", help="RDKit 導入済み Python の実行パス")
     layouts = commands.add_parser("layouts")
     layouts.add_argument("source", type=Path)
     layouts.add_argument(
@@ -365,6 +433,30 @@ def main():
             validate(spec)
             save_json(args.out, spec)
             print(args.out)
+        elif args.command == "render-mol":
+            mol_obj: dict[str, object] = {
+                "style": args.style,
+                "transparent": args.transparent,
+                "dpi": args.dpi,
+            }
+            if args.smiles is not None:
+                mol_obj["smiles"] = args.smiles
+            else:
+                mol_obj["reaction"] = args.reaction
+            if args.highlight_smarts is not None:
+                mol_obj["highlight_smarts"] = args.highlight_smarts
+            if args.legend:
+                mol_obj["legend"] = args.legend
+            if args.rdkit_python is not None:
+                mol_obj["rdkit_python"] = args.rdkit_python
+            report = render_mol_files(
+                mol_obj,
+                args.out,
+                png_out=args.png,
+                width_mm=args.width_mm,
+                height_mm=args.height_mm,
+            )
+            print(json.dumps(report, ensure_ascii=False))
         elif args.command == "layout":
             deck = Presentation(args.source)
             request = json.loads(args.request.read_text(encoding="utf-8-sig"))

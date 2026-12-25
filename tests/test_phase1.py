@@ -587,3 +587,50 @@ def test_template_mode_notes_links_and_collision(tmp_path):
 def test_reject_invalid_rich_text_and_notes(bad_spec):
     with pytest.raises(ValueError):
         validate(bad_spec)
+
+
+def test_build_with_notes_separates_slide_and_notes_master_themes(tmp_path):
+    from pptx_forge.package import R
+
+    out = build(
+        {
+            "version": 1,
+            "slides": [
+                {
+                    "notes": "発表メモ",
+                    "objects": [
+                        {
+                            "id": "title",
+                            "type": "textbox",
+                            "box": [10, 10, 100, 20],
+                            "text": "テスト",
+                        }
+                    ],
+                }
+            ],
+        },
+        tmp_path / "notes-themes.pptx",
+    )
+    with ZipFile(out) as z:
+        assert not z.testzip()
+        names = set(z.namelist())
+        assert "ppt/theme/theme1.xml" in names
+        assert "ppt/theme/theme2.xml" in names
+        ct = z.read("[Content_Types].xml").decode("utf-8")
+        assert 'PartName="/ppt/theme/theme1.xml"' in ct
+        assert 'PartName="/ppt/theme/theme2.xml"' in ct
+        sm_rels = {
+            r.attrib["Type"]: r.attrib["Target"]
+            for r in ET.fromstring(z.read("ppt/slideMasters/_rels/slideMaster1.xml.rels"))
+        }
+        nm_rels = {
+            r.attrib["Type"]: r.attrib["Target"]
+            for r in ET.fromstring(z.read("ppt/notesMasters/_rels/notesMaster1.xml.rels"))
+        }
+        assert sm_rels[R + "/theme"] == "../theme/theme1.xml"
+        assert nm_rels[R + "/theme"] == "../theme/theme2.xml"
+        ns_rels = {
+            r.attrib["Type"]: r.attrib["Target"]
+            for r in ET.fromstring(z.read("ppt/notesSlides/_rels/notesSlide1.xml.rels"))
+        }
+        assert ns_rels[R + "/notesMaster"] == "../notesMasters/notesMaster1.xml"

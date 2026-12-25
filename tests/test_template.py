@@ -689,3 +689,230 @@ def test_master_only_validate_review_and_cli(brand, tmp_path, monkeypatch, capsy
     )
     with pytest.raises(SystemExit):
         main()
+
+
+def _make_multi_master_no_notes_template(tmp_path: Path) -> Path:
+    """Create a 2-master, 2-theme PPTX with sections and no notesMaster."""
+    base = build(
+        {
+            "version": 1,
+            "slides": [
+                {
+                    "objects": [
+                        {
+                            "id": "orig",
+                            "type": "textbox",
+                            "box": [10, 10, 100, 20],
+                            "text": "既存スライド",
+                        }
+                    ]
+                }
+            ],
+        },
+        tmp_path / "seed-no-notes.pptx",
+    )
+    out = tmp_path / "multi-master-no-notes.pptx"
+    with ZipFile(base) as src, ZipFile(out, "w") as dst:
+        for name in src.namelist():
+            raw = src.read(name)
+            if name == PRESENTATION:
+                root = ET.fromstring(raw)
+                sm_list = root.find("p:sldMasterIdLst", NS)
+                assert sm_list is not None
+                sm2 = ET.SubElement(sm_list, f"{{{P}}}sldMasterId", id="2147483650")
+                sm2.set(f"{{{R}}}id", "rId90")
+                ext_lst = ET.SubElement(root, f"{{{P}}}extLst")
+                ext = ET.SubElement(
+                    ext_lst,
+                    f"{{{P}}}ext",
+                    uri="{521415D9-36F7-43E2-AB2F-B90AF26B5E84}",
+                )
+                sec_lst = ET.SubElement(ext, f"{{{P14}}}sectionLst")
+                sec = ET.SubElement(sec_lst, f"{{{P14}}}section", name="Main")
+                sld_ids = ET.SubElement(sec, f"{{{P14}}}sldIdLst")
+                ET.SubElement(sld_ids, f"{{{P14}}}sldId", id="256")
+                raw = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            elif name == RELATIONS:
+                rels = ET.fromstring(raw)
+                ET.SubElement(
+                    rels,
+                    f"{{{OPC}relationships}}Relationship",
+                    Id="rId90",
+                    Type=R + "/slideMaster",
+                    Target="slideMasters/slideMaster2.xml",
+                )
+                raw = opc_xml(rels)
+            elif name == TYPES:
+                types = ET.fromstring(raw)
+                for part_name, ctype in (
+                    (
+                        "/ppt/theme/theme2.xml",
+                        "application/vnd.openxmlformats-officedocument.theme+xml",
+                    ),
+                    (
+                        "/ppt/slideMasters/slideMaster2.xml",
+                        "application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml",
+                    ),
+                    (
+                        "/ppt/slideLayouts/slideLayout2.xml",
+                        "application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml",
+                    ),
+                ):
+                    ET.SubElement(
+                        types,
+                        f"{{{OPC}content-types}}Override",
+                        PartName=part_name,
+                        ContentType=ctype,
+                    )
+                raw = opc_xml(types)
+            dst.writestr(name, raw)
+
+        # Second theme, master, and layout
+        dst.writestr("ppt/theme/theme2.xml", src.read("ppt/theme/theme1.xml"))
+        sm2_root = ET.fromstring(src.read("ppt/slideMasters/slideMaster1.xml"))
+        layout_id = sm2_root.find(".//p:sldLayoutId", NS)
+        assert layout_id is not None
+        layout_id.set("id", "2147483651")
+        dst.writestr(
+            "ppt/slideMasters/slideMaster2.xml",
+            ET.tostring(sm2_root, encoding="utf-8", xml_declaration=True),
+        )
+        sm2_rels = ET.Element("Relationships", xmlns=OPC + "relationships")
+        ET.SubElement(
+            sm2_rels,
+            "Relationship",
+            Id="rId1",
+            Type=R + "/slideLayout",
+            Target="../slideLayouts/slideLayout2.xml",
+        )
+        ET.SubElement(
+            sm2_rels,
+            "Relationship",
+            Id="rId2",
+            Type=R + "/theme",
+            Target="../theme/theme2.xml",
+        )
+        dst.writestr("ppt/slideMasters/_rels/slideMaster2.xml.rels", opc_xml(sm2_rels))
+        dst.writestr(
+            "ppt/slideLayouts/slideLayout2.xml",
+            src.read("ppt/slideLayouts/slideLayout1.xml"),
+        )
+        sl2_rels = ET.Element("Relationships", xmlns=OPC + "relationships")
+        ET.SubElement(
+            sl2_rels,
+            "Relationship",
+            Id="rId1",
+            Type=R + "/slideMaster",
+            Target="../slideMasters/slideMaster2.xml",
+        )
+        dst.writestr("ppt/slideLayouts/_rels/slideLayout2.xml.rels", opc_xml(sl2_rels))
+    return out
+
+
+@pytest.mark.parametrize("master_only", [False, True])
+def test_template_without_notes_master_synthesizes_notes_master_and_theme(
+    tmp_path: Path, master_only: bool
+):
+    tpl_path = _make_multi_master_no_notes_template(tmp_path)
+    out = build(
+        {
+            "version": 1,
+            "slides": [
+                {
+                    "notes": "追記スライドの発表メモ",
+                    "objects": [
+                        {
+                            "id": "body",
+                            "type": "textbox",
+                            "box": [20, 20, 120, 25],
+                            "text": "新規内容",
+                        }
+                    ],
+                }
+            ],
+        },
+        tmp_path / f"synthesized-{'master' if master_only else 'append'}.pptx",
+        template=Template(tpl_path),
+        layout=1,
+        master_only=master_only,
+    )
+    _assert_package_integrity(out)
+
+    with ZipFile(out) as z:
+        names = set(z.namelist())
+        assert "ppt/notesMasters/notesMaster1.xml" in names
+        assert "ppt/theme/theme1.xml" in names
+        assert "ppt/theme/theme2.xml" in names
+        assert "ppt/theme/theme3.xml" in names
+
+        ct = ET.fromstring(z.read(TYPES))
+        overrides = {el.get("PartName") for el in ct if el.get("PartName")}
+        assert "/ppt/notesMasters/notesMaster1.xml" in overrides
+        assert "/ppt/theme/theme3.xml" in overrides
+
+        nm_rels = {
+            r.attrib["Type"]: r.attrib["Target"]
+            for r in ET.fromstring(z.read("ppt/notesMasters/_rels/notesMaster1.xml.rels"))
+        }
+        assert nm_rels[R + "/theme"] == "../theme/theme3.xml"
+
+        pres_rels = list(ET.fromstring(z.read(RELATIONS)))
+        nm_pres_rels = [
+            r for r in pres_rels if r.get("Type") == R + "/notesMaster"
+        ]
+        assert len(nm_pres_rels) == 1
+        nm_rid = nm_pres_rels[0].attrib["Id"]
+        assert nm_pres_rels[0].attrib["Target"] == "notesMasters/notesMaster1.xml"
+        all_rids = [r.attrib["Id"] for r in pres_rels]
+        assert len(all_rids) == len(set(all_rids))
+
+        pres = ET.fromstring(z.read(PRESENTATION))
+        child_tags = [el.tag.split("}")[-1] for el in pres]
+        assert (
+            child_tags.index("sldMasterIdLst")
+            < child_tags.index("notesMasterIdLst")
+            < child_tags.index("sldIdLst")
+        )
+        nm_id_el = pres.find("p:notesMasterIdLst/p:notesMasterId", NS)
+        assert nm_id_el is not None
+        assert nm_id_el.attrib[f"{{{R}}}id"] == nm_rid
+
+        if master_only:
+            assert b"sectionLst" not in z.read(PRESENTATION)
+        else:
+            assert b"sectionLst" in z.read(PRESENTATION)
+
+        notes_rel_parts = sorted(
+            n for n in names if n.startswith("ppt/notesSlides/_rels/") and n.endswith(".rels")
+        )
+        assert notes_rel_parts
+        for rel_part in notes_rel_parts:
+            targets = {
+                r.attrib["Type"]: r.attrib["Target"]
+                for r in ET.fromstring(z.read(rel_part))
+            }
+            assert R + "/slide" in targets
+            assert targets[R + "/notesMaster"] == "../notesMasters/notesMaster1.xml"
+
+    reloaded = Template(out)
+    assert len(reloaded.masters) == 2
+    assert len(reloaded.layouts) == 2
+
+    # Alternative rendering smoke check only (not Windows PowerPoint verification).
+    if master_only and shutil.which("soffice"):
+        subprocess.run(
+            [
+                "soffice",
+                "-env:UserInstallation=" + (tmp_path / "lo_profile").as_uri(),
+                "--headless",
+                "--convert-to",
+                "pdf",
+                "--outdir",
+                str(tmp_path),
+                str(out),
+            ],
+            check=True,
+            timeout=60,
+        )
+        pdf_path = out.with_suffix(".pdf")
+        assert pdf_path.is_file() and pdf_path.stat().st_size > 1000

@@ -102,7 +102,7 @@ py -3 -m pptx_forge review examples\flow.json -o outputs\trial --renderer powerp
 
 描画は `--renderer auto` が既定。PowerPoint → LibreOffice＋pdftoppm → 未描画の順。明示指定した powerpoint / libreoffice では切り替えない。CLIはPNG数と各画像のチャンク構造・CRCを検査する。AIの視覚評価は行わない。
 
-Skillは [skills/pptx-forge](../skills/pptx-forge/SKILL.md) フォルダ単位で各AIのSkill配置先に手動コピーする。CLIの場所は別途伝える。初回＋修正5回までを1依頼の上限とし、各版で全PNGを確認する。これはSkillの手順で、CLIの履歴数制限ではない。metadata.json の visual_review は生成時点の pending を保持し、実際の所見は review.md に残す。
+Skillはリポジトリ全体をそのまま `~/.agents/skills/pptx-forge` 等へ配置（`git clone` / シンボリックリンク / `npx skills add`）して利用する（本体は [SKILL.md](../SKILL.md)、詳細仕様は `references/`）。CLIは `uv tool install <skill_dir>` / `pip install <skill_dir>` で入れるか、未導入のまま `PYTHONPATH=<skill_dir>/src python -m pptx_forge` で実行できる。初回＋修正5回までを1依頼の上限とし、各版で全PNGを確認する。これはSkillの手順で、CLIの履歴数制限ではない。metadata.json の visual_review は生成時点の pending を保持し、実際の所見は review.md に残す。
 
 ## 4. 修正箇所と故障の切り分け
 

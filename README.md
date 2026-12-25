@@ -26,36 +26,48 @@ pptx-forge build examples/research.json -o outputs/research.pptx
 
 uv を使う場合は、リポジトリ直下で `uv run pptx-forge validate examples/flow.json` のように実行できます。
 
+## AI Skill としてそのまま展開する
+
+このリポジトリはルート直下に [SKILL.md](SKILL.md)、詳細仕様を `references/` に配置した単一スキル構成（`agentskills.io` 準拠）です。
+
+```sh
+git clone https://github.com/kokokoyoshiyoshi/pptx_forge.git ~/.agents/skills/pptx-forge
+uv tool install ~/.agents/skills/pptx-forge
+```
+
+`npx skills add kokokoyoshiyoshi/pptx_forge` での配置にも対応できます。CLI を入れずに使う場合は `PYTHONPATH=~/.agents/skills/pptx-forge/src python -m pptx_forge` で実行できます。
+
 ## 用途別ガイド
 
 | やりたいこと | 手順 | 作例 |
 |---|---|---|
-| 遅延日数と後続工程への影響を調べる | [遅延分析](docs/spec.md#遅延と後続工程への影響) | [実績データ](examples/status.json) |
-| 進捗率・本日線・予定と実績を表示 | [進捗報告](docs/spec.md#進捗率と予定実績の比較) | [実績データ](examples/status.json) |
-| 開始月から1年分の工程表を作る | [年間・四半期・月間の一括出力](docs/spec.md#年間四半期月間の一括出力) | [年間計画](examples/year.mmd) |
-| Mermaid の指定期間を図形に変換 | [import-gantt](docs/spec.md#mermaid-から工程表を作る) | [工程表](examples/gantt.mmd) |
-| 日程からガントチャートを作る | [期間と記号の設定](docs/spec.md#ガントチャート) | [開発計画](examples/gantt.json) |
-| 比較図・ロードマップ・階層図・循環図・ブレスト図形を作る | [作図パターン](docs/spec.md#作図パターン) | [4種類の作例](examples/diagrams.json)・[ブレスト作例](examples/brainstorm.json) |
-| 化学式・反応式・PowerPoint ネイティブ数式（OMML）を書く | [リッチテキストと数式](docs/spec.md#文字と配色) | `chem` / `math`（図形・段落・表列） |
-| リッチテキスト・表の列幅/結合/強調・発表者ノート・内部リンク | [図形の JSON 仕様](docs/spec.md)・[表の仕様](docs/research.md#table-と-image) | `paragraphs`・`merges`・`notes` |
-| グループや折れ線を描く | [図形の JSON 仕様](docs/spec.md) | [フロー図](examples/flow.json) |
-| 図形を動かすと矢印も動くようにする（直線・カギ線・曲線） | [接着コネクタ](docs/connectors.md) | [試料評価](examples/connectors.json) |
-| SVG を編集可能な図形に変換する | [SVG の取り込み](docs/svg.md) | [蒸留塔](examples/tower.svg) |
-| グラフ・表・画像を配置する（独立X散布図・平滑線・破線対応） | [データの読み込みと埋め込み](docs/research.md) | [散布図と表](examples/research.json)・[複合グラフ](examples/combo.json) |
+| 遅延日数と後続工程への影響を調べる | [遅延分析](references/spec.md#遅延と後続工程への影響) | [実績データ](examples/status.json) |
+| 進捗率・本日線・予定と実績を表示 | [進捗報告](references/spec.md#進捗率と予定実績の比較) | [実績データ](examples/status.json) |
+| 開始月から1年分の工程表を作る | [年間・四半期・月間の一括出力](references/spec.md#年間四半期月間の一括出力) | [年間計画](examples/year.mmd) |
+| Mermaid の指定期間を図形に変換 | [import-gantt](references/spec.md#mermaid-から工程表を作る) | [工程表](examples/gantt.mmd) |
+| 日程からガントチャートを作る | [期間と記号の設定](references/spec.md#ガントチャート) | [開発計画](examples/gantt.json) |
+| 比較図・ロードマップ・階層図・循環図・ブレスト図形を作る | [作図パターン](references/spec.md#作図パターン) | [4種類の作例](examples/diagrams.json)・[ブレスト作例](examples/brainstorm.json) |
+| 化学式・反応式・PowerPoint ネイティブ数式（OMML）を書く | [リッチテキストと数式](references/spec.md#文字と配色) | `chem` / `math`（図形・段落・表列） |
+| 有機分子構造式・反応式をベクタ描画する（任意依存 RDKit・`asvg:svgBlip`） | [有機分子構造の描画](references/chemistry.md) | `type: "molecule"`・`image.svg_source`・`render-mol` |
+| リッチテキスト・表の列幅/結合/強調・発表者ノート・内部リンク | [図形の JSON 仕様](references/spec.md)・[表の仕様](references/research.md#table-と-image) | `paragraphs`・`merges`・`notes` |
+| グループや折れ線を描く | [図形の JSON 仕様](references/spec.md) | [フロー図](examples/flow.json) |
+| 図形を動かすと矢印も動くようにする（直線・カギ線・曲線） | [接着コネクタ](references/connectors.md) | [試料評価](examples/connectors.json) |
+| SVG を編集可能な図形に変換する | [SVG の取り込み](references/svg.md) | [蒸留塔](examples/tower.svg) |
+| グラフ・表・画像を配置する（独立X散布図・平滑線・破線対応） | [データの読み込みと埋め込み](references/research.md) | [散布図と表](examples/research.json)・[複合グラフ](examples/combo.json) |
 
 | 既存資料や書式を活用する | 手順 | 作例 |
 |---|---|---|
-| 構成案（`outline.json`）検証・外部データの事前プロファイル | [構成案とデータ確認](docs/outline.md) | `pptx-forge outline` / `profile-data` |
+| 構成案（`outline.json`）検証・外部データの事前プロファイル | [構成案とデータ確認](references/outline.md) | `pptx-forge outline` / `profile-data` |
 | 配布前の機密検査・別名サニタイズ・数値/表記整合チェック | `pptx-forge hygiene --help` | `pptx-forge hygiene input.pptx --check-consistency` |
-| 既存の PPTX から編集用 JSON・画像・添付ファイルを取り出す | [逆変換と再生成](docs/sync.md#逆変換と再生成) | `pptx-forge reverse existing.pptx -o outputs/extracted` |
-| 既存の PPTX にページを追加する（`--master-only` でマスターのみ継承可） | [テンプレート](docs/templates.md) | [レイアウト指定](examples/template.json) |
-| PPTX の図形を整列・検査する | [配置指示と比較](docs/sync.md#レイアウト操作) | `pptx-forge layout input.pptx --request layout.json --html compare.html` |
-| 手動編集した最新版を部分修正する（追加/削除/色変更/挿入/コメント差分） | [同期と部分修正](docs/sync.md) | [変更指示](examples/changes.json) |
-| 提出先ごとに書式を保存する | [設定と承認](docs/preferences.md) | [書式案](examples/prefs-report.json) |
+| 既存の PPTX から編集用 JSON・画像・添付ファイルを取り出す | [逆変換と再生成](references/sync.md#逆変換と再生成) | `pptx-forge reverse existing.pptx -o outputs/extracted` |
+| 既存の PPTX にページを追加する（`--master-only` でマスターのみ継承可） | [テンプレート](references/templates.md) | [レイアウト指定](examples/template.json) |
+| PPTX の図形を整列・検査する | [配置指示と比較](references/sync.md#レイアウト操作) | `pptx-forge layout input.pptx --request layout.json --html compare.html` |
+| 手動編集した最新版を部分修正する（追加/削除/色変更/挿入/コメント差分） | [同期と部分修正](references/sync.md) | [変更指示](examples/changes.json) |
+| 提出先ごとに書式を保存する | [設定と承認](references/preferences.md) | [書式案](examples/prefs-report.json) |
 
-円・ドーナツ、100%積み上げ、バブル、株価、3D、箱ひげ図など、[35種類のグラフの入力例と制約](docs/research.md#chart)を参照してください。拡張グラフ5種類と等高線・曲面は PowerPoint で表示を確認してください。
+円・ドーナツ、100%積み上げ、バブル、株価、3D、箱ひげ図など、[35種類のグラフの入力例と制約](references/research.md#chart)を参照してください。拡張グラフ5種類と等高線・曲面は PowerPoint で表示を確認してください。
 
-[ローカル Python API](docs/sync.md#python-api) からも、既存 PPTX の図形を検索し、変更差分を確認して別名保存できます。
+[ローカル Python API](references/sync.md#python-api) からも、既存 PPTX の図形を検索し、変更差分を確認して別名保存できます。
 
 ## 軽量プレビューと検査
 
@@ -117,15 +129,15 @@ pptx-forge review examples/flow.json -o outputs/trial
 
 `preview` は既存資料をページごとに PNG に変換します。`review` は生成した PPTX、設計 JSON、プレビューを版ごとに保存します。描画にはデスクトップ版 PowerPoint または LibreOffice と pdftoppm が必要です。描画できない場合は終了値 3 を返します。
 
-生成した PPTX を PowerPoint で直接開くと、図形や文字を編集できます。[Windows 診断手順](docs/windows.md)
+生成した PPTX を PowerPoint で直接開くと、図形や文字を編集できます。[Windows 診断手順](references/windows.md)
 
 ## データの取り扱い
 
 - ローカルファイルからの PPTX 生成にネット接続や AI の API キーは不要です。
 - テンプレートの非表示ページ、ノート、埋め込みデータも出力に残ります。配布前に内容を確認してください。
 - 入力資料と診断結果は `templates/local/` や `outputs/` で管理してください。同期 JSON やログにも本文やパスが含まれることがあります。
-- [AI 用 Skill](skills/pptx-forge/SKILL.md) は任意です。利用する AI 環境によっては、資料やプレビュー画像が外部サービスに送信されます。
+- [AI 用 Skill](SKILL.md) は任意です。利用する AI 環境によっては、資料やプレビュー画像が外部サービスに送信されます。
 
 ## テスト
 
-pytest を利用できる環境で、リポジトリ直下から `python -m pytest -q` を実行します。作例をまとめて確認する方法は[統合診断ガイド](docs/windows.md)にまとめています。
+pytest を利用できる環境で、リポジトリ直下から `python -m pytest -q` を実行します。作例をまとめて確認する方法は[統合診断ガイド](references/windows.md)にまとめています。

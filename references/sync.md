@@ -58,7 +58,7 @@ report = plan.save_as("outputs/flow-revised.pptx")
 - `deck.slides` はスライドごとの `objects` と `warnings` を返します。図形のテキストや座標は `sync` と同じ項目です。
 - `find_shape` は1始まりのスライド番号と、完全一致する `id`、`name`、`shape_id`（整数）のいずれかを受け取ります。折れ線の区間には `id` と `segment` を指定します。
 - 追跡 ID がない図形は、取得した `int(shape["shape_id"])` と `shape["name"]` を変更指示の `shape_id` と `expected_name` に指定します。
-- `plan` は下記の変更指示と同じ形式の辞書のリストを検証します。`plan.changes` で構造の差分を確認でき、`save_as` は検証済みの内容を新しいファイルに保存します。見た目は [プレビュー](../README.md#プレビューと貼り付け) で確認できます。
+- `plan` は下記の変更指示と同じ形式の辞書のリストを検証します。`plan.changes` で構造の差分を確認でき、`save_as` は検証済みの内容を新しいファイルに保存します。見た目は [プレビュー](../README.md#プレビュー) で確認できます。
 - 対象なしは `ShapeNotFoundError`、候補が複数または ID が競合する場合は `AmbiguousShapeError`、原本が読み取り後に更新された場合は `SourceChangedError` が発生します。いずれも `ValueError` のサブクラスです。保存先が既にある場合は `FileExistsError` が発生します。
 
 ## Windows で試す
